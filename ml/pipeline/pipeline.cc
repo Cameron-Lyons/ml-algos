@@ -312,15 +312,13 @@ BuildStratifiedOrder(const TabularDataset &dataset, unsigned int seed) {
   }
   std::mt19937 rng(seed);
   std::vector<std::size_t> order;
-  for (auto &[label, indices] : groups) {
-    (void)label;
+  for (auto &indices : groups | std::views::values) {
     std::ranges::shuffle(indices, rng);
   }
   bool progress = true;
   while (progress) {
     progress = false;
-    for (auto &[label, indices] : groups) {
-      (void)label;
+    for (auto &indices : groups | std::views::values) {
       if (!indices.empty()) {
         order.push_back(indices.back());
         indices.pop_back();
