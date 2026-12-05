@@ -45,8 +45,7 @@ MakeStratifiedFoldIndices(std::span<const int> labels, int fold_count,
     groups[labels[index]].push_back(index);
   }
   std::mt19937 rng(seed);
-  for (auto &[label, indices] : groups) {
-    (void)label;
+  for (auto &indices : groups | std::views::values) {
     std::ranges::shuffle(indices, rng);
     for (std::size_t index = 0; index < indices.size(); ++index) {
       test_indices[index % test_indices.size()].push_back(indices[index]);

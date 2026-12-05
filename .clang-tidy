@@ -3,7 +3,6 @@ Checks: >
   -*,
   clang-diagnostic-*,
   bugprone-*,
-  -bugprone-suspicious-include,
   -bugprone-easily-swappable-parameters,
   -bugprone-exception-escape,
   -bugprone-random-generator-seed,
@@ -12,10 +11,5 @@ Checks: >
   readability-braces-around-statements,
   readability-math-missing-parentheses,
   readability-redundant-casting
-CheckOptions:
-  - key:             readability-identifier-length.MinimumLength
-    value:           '1'
-  - key:             readability-magic-numbers.IgnoredValues
-    value:           '0,1,2,3,4,5,10,42,50,100'
 WarningsAsErrors: ''
 HeaderFilterRegex: '.*'

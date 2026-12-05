@@ -373,8 +373,7 @@ private:
                                       0.0);
       std::vector<double> right_counts(static_cast<std::size_t>(class_count_),
                                        0.0);
-      for (const auto &[value, index] : pairs) {
-        (void)value;
+      for (std::size_t index : pairs | std::views::values) {
         right_counts[static_cast<std::size_t>(labels[index])] +=
             SampleWeight(sample_weights, index);
       }
