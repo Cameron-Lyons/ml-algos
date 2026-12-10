@@ -5,4 +5,5 @@ build --cxxopt=-Wextra
 build --cxxopt=-Wpedantic
 build --cxxopt=-Wconversion
 build --cxxopt=-Wsign-conversion
+build --cxxopt=-Werror
 test --test_output=errors
