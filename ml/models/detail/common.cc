@@ -332,7 +332,7 @@ void ApplyMlpGradients(std::vector<MlpLayer> &layers,
            ++output) {
         layers[layer].weights[input][output] -=
             scale * (weight_grads[layer][input][output] +
-                     alpha * layers[layer].weights[input][output]);
+                     (alpha * layers[layer].weights[input][output]));
       }
     }
     for (std::size_t output = 0; output < layers[layer].bias.size(); ++output) {

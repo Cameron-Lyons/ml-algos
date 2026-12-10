@@ -148,12 +148,12 @@ SymmetricEigh(const DenseMatrix &matrix) {
         const double cosine = std::cos(phi);
         const double sine = std::sin(phi);
 
-        working[pivot][pivot] = cosine * cosine * pivot_value +
-                                sine * sine * col_value -
-                                2.0 * sine * cosine * value;
-        working[col][col] = sine * sine * pivot_value +
-                            cosine * cosine * col_value +
-                            2.0 * sine * cosine * value;
+        working[pivot][pivot] = (cosine * cosine * pivot_value) +
+                                (sine * sine * col_value) -
+                                (2.0 * sine * cosine * value);
+        working[col][col] = (sine * sine * pivot_value) +
+                            (cosine * cosine * col_value) +
+                            (2.0 * sine * cosine * value);
         working[pivot][col] = 0.0;
         working[col][pivot] = 0.0;
 
@@ -164,16 +164,17 @@ SymmetricEigh(const DenseMatrix &matrix) {
           const double pivot_entry = working[row][pivot];
           const double col_entry = working[row][col];
           working[row][pivot] = working[pivot][row] =
-              cosine * pivot_entry - sine * col_entry;
+              (cosine * pivot_entry) - (sine * col_entry);
           working[row][col] = working[col][row] =
-              sine * pivot_entry + cosine * col_entry;
+              (sine * pivot_entry) + (cosine * col_entry);
         }
 
         for (std::size_t row = 0; row < size; ++row) {
           const double pivot_entry = eigenvectors[row][pivot];
           const double col_entry = eigenvectors[row][col];
-          eigenvectors[row][pivot] = cosine * pivot_entry - sine * col_entry;
-          eigenvectors[row][col] = sine * pivot_entry + cosine * col_entry;
+          eigenvectors[row][pivot] =
+              (cosine * pivot_entry) - (sine * col_entry);
+          eigenvectors[row][col] = (sine * pivot_entry) + (cosine * col_entry);
         }
       }
     }

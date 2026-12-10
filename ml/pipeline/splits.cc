@@ -4,6 +4,7 @@
 #include <map>
 #include <random>
 #include <ranges>
+#include <utility>
 #include <vector>
 
 namespace ml {
@@ -56,7 +57,7 @@ MakeStratifiedFoldIndices(std::span<const int> labels, int fold_count,
 
 std::expected<std::vector<IndexFold>, std::string>
 MakeKFoldIndices(std::size_t row_count, int fold_count, unsigned int seed) {
-  if (fold_count < 2 || row_count < static_cast<std::size_t>(fold_count)) {
+  if (fold_count < 2 || std::cmp_less(row_count, fold_count)) {
     return std::unexpected("invalid fold count");
   }
   auto order = std::ranges::to<std::vector<std::size_t>>(

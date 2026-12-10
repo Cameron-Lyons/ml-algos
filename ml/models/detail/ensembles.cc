@@ -508,7 +508,7 @@ public:
         for (std::size_t row = 0; row < fold.test.size(); ++row) {
           const std::size_t sample = fold.test[row];
           for (std::size_t cls = 0; cls < class_count_; ++cls) {
-            meta[sample][estimator_index * class_count_ + cls] =
+            meta[sample][(estimator_index * class_count_) + cls] =
                 (*probabilities)[row][cls];
           }
         }
@@ -548,7 +548,7 @@ public:
       }
       for (std::size_t row = 0; row < features.rows(); ++row) {
         for (std::size_t cls = 0; cls < class_count_; ++cls) {
-          meta[row][estimator_index * class_count_ + cls] =
+          meta[row][(estimator_index * class_count_) + cls] =
               (*probabilities)[row][cls];
         }
       }

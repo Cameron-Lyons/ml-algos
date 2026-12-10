@@ -13,7 +13,7 @@ double AveragePathLength(double sample_count) {
     return 1.0;
   }
   const double harmonic = std::log(sample_count - 1.0) + 0.5772156649015329;
-  return 2.0 * harmonic - 2.0 * (sample_count - 1.0) / sample_count;
+  return (2.0 * harmonic) - (2.0 * (sample_count - 1.0) / sample_count);
 }
 
 int IsolationMaxDepth(int sample_count) {
