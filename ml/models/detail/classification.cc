@@ -1,3 +1,5 @@
+#include <utility>
+
 #include "ml/models/detail/factory_hooks.h"
 #include "ml/models/detail/model_context.h"
 #include "ml/models/interfaces.h"
@@ -118,8 +120,7 @@ public:
         Vector dw(feature_count, 0.0);
         double db = 0.0;
         for (std::size_t row = 0; row < features.rows(); ++row) {
-          const double target =
-              labels[row] == static_cast<int>(cls) ? 1.0 : 0.0;
+          const double target = std::cmp_equal(labels[row], cls) ? 1.0 : 0.0;
           double linear = bias;
           for (std::size_t col = 0; col < feature_count; ++col) {
             linear += weights[col] * features[row][col];
@@ -491,8 +492,8 @@ public:
           const double error = probabilities[cls] - target;
           for (std::size_t col = 0; col < features.cols(); ++col) {
             weights_[col][cls] -=
-                spec_.learning_rate *
-                (error * features[row][col] + spec_.alpha * weights_[col][cls]);
+                spec_.learning_rate * ((error * features[row][col]) +
+                                       (spec_.alpha * weights_[col][cls]));
           }
           biases_[cls] -= spec_.learning_rate * error;
         }
@@ -756,7 +757,7 @@ public:
         double bias_gradient = 0.0;
         for (std::size_t row = 0; row < features.rows(); ++row) {
           const double signed_label =
-              labels[row] == static_cast<int>(cls) ? 1.0 : -1.0;
+              std::cmp_equal(labels[row], cls) ? 1.0 : -1.0;
           double decision = bias;
           for (std::size_t col = 0; col < feature_count; ++col) {
             decision += weights[col] * features[row][col];
@@ -769,7 +770,7 @@ public:
           }
         }
         for (std::size_t col = 0; col < feature_count; ++col) {
-          gradient[col] = weights[col] + gradient[col] * scale;
+          gradient[col] = weights[col] + (gradient[col] * scale);
         }
         bias_gradient *= scale;
         for (std::size_t col = 0; col < feature_count; ++col) {
@@ -886,11 +887,11 @@ public:
       for (int iter = 0; iter < spec_.max_iterations; ++iter) {
         for (std::size_t row = 0; row < features.rows(); ++row) {
           const double signed_label =
-              labels_[row] == static_cast<int>(cls) ? 1.0 : -1.0;
+              std::cmp_equal(labels_[row], cls) ? 1.0 : -1.0;
           double decision = bias;
           for (std::size_t train = 0; train < features.rows(); ++train) {
             const double train_label =
-                labels_[train] == static_cast<int>(cls) ? 1.0 : -1.0;
+                std::cmp_equal(labels_[train], cls) ? 1.0 : -1.0;
             decision +=
                 alphas[train] * train_label *
                 ml::core::RbfKernel(features_[train], features[row], gamma_);
@@ -922,7 +923,7 @@ public:
         scores[row][cls] = biases_[cls];
         for (std::size_t train = 0; train < features_.rows(); ++train) {
           const double train_label =
-              labels_[train] == static_cast<int>(cls) ? 1.0 : -1.0;
+              std::cmp_equal(labels_[train], cls) ? 1.0 : -1.0;
           scores[row][cls] +=
               alphas_[train][cls] * train_label *
               ml::core::RbfKernel(features_[train], features[row], gamma_);

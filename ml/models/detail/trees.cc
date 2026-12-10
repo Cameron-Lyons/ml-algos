@@ -1,3 +1,5 @@
+#include <utility>
+
 #include "ml/models/detail/factory_hooks.h"
 #include "ml/models/detail/model_context.h"
 #include "ml/models/detail/tree_state.h"
@@ -869,9 +871,8 @@ public:
       for (std::size_t cls = 0; cls < class_count_; ++cls) {
         Vector residuals(features.rows(), 0.0);
         for (std::size_t row = 0; row < features.rows(); ++row) {
-          residuals[row] =
-              (static_cast<std::size_t>(labels[row]) == cls ? 1.0 : 0.0) -
-              probabilities[row][cls];
+          residuals[row] = (std::cmp_equal(labels[row], cls) ? 1.0 : 0.0) -
+                           probabilities[row][cls];
         }
         if (auto status =
                 MakeSubsample(features, std::span<const double>(residuals),

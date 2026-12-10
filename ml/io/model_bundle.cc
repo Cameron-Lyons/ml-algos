@@ -20,13 +20,13 @@ void WriteU8(std::string *out, std::uint8_t value) {
 }
 
 void WriteU32(std::string *out, std::uint32_t value) {
-  for (int shift = 0; shift < 32; shift += 8) {
+  for (unsigned shift = 0; shift < 32; shift += 8) {
     out->push_back(static_cast<char>((value >> shift) & 0xffU));
   }
 }
 
 void WriteU64(std::string *out, std::uint64_t value) {
-  for (int shift = 0; shift < 64; shift += 8) {
+  for (unsigned shift = 0; shift < 64; shift += 8) {
     out->push_back(static_cast<char>((value >> shift) & 0xffU));
   }
 }
@@ -47,8 +47,8 @@ std::expected<std::uint32_t, std::string> ReadU32(std::string_view input,
     return std::unexpected("unexpected end of model bundle");
   }
   std::uint32_t value = 0;
-  for (int shift = 0; shift < 32; shift += 8) {
-    const std::size_t byte_index = static_cast<std::size_t>(shift / 8);
+  for (unsigned shift = 0; shift < 32; shift += 8) {
+    const std::size_t byte_index = static_cast<std::size_t>(shift / 8U);
     value |= static_cast<std::uint32_t>(
                  static_cast<unsigned char>(input[*offset + byte_index]))
              << shift;
@@ -63,8 +63,8 @@ std::expected<std::uint64_t, std::string> ReadU64(std::string_view input,
     return std::unexpected("unexpected end of model bundle");
   }
   std::uint64_t value = 0;
-  for (int shift = 0; shift < 64; shift += 8) {
-    const std::size_t byte_index = static_cast<std::size_t>(shift / 8);
+  for (unsigned shift = 0; shift < 64; shift += 8) {
+    const std::size_t byte_index = static_cast<std::size_t>(shift / 8U);
     value |= static_cast<std::uint64_t>(
                  static_cast<unsigned char>(input[*offset + byte_index]))
              << shift;

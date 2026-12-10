@@ -185,7 +185,7 @@ public:
         }
       }
       for (std::size_t col = 0; col < feature_count; ++col) {
-        gradient[col] = weights_[col] + gradient[col] * scale;
+        gradient[col] = weights_[col] + (gradient[col] * scale);
       }
       bias_gradient *= scale;
       for (std::size_t col = 0; col < feature_count; ++col) {
@@ -259,8 +259,9 @@ public:
         }
         const double error = prediction - targets[row];
         for (std::size_t col = 0; col < feature_count; ++col) {
-          weights_[col] -= spec_.learning_rate * (error * features[row][col] +
-                                                  spec_.alpha * weights_[col]);
+          weights_[col] -=
+              spec_.learning_rate *
+              ((error * features[row][col]) + (spec_.alpha * weights_[col]));
         }
         bias_ -= spec_.learning_rate * error;
       }

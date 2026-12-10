@@ -30,11 +30,11 @@ public:
   void ReserveRows(std::size_t rows);
 
   [[nodiscard]] double &operator[](std::size_t row, std::size_t col) {
-    return values_[row * cols_ + col];
+    return values_[(row * cols_) + col];
   }
   [[nodiscard]] const double &operator[](std::size_t row,
                                          std::size_t col) const {
-    return values_[row * cols_ + col];
+    return values_[(row * cols_) + col];
   }
 
   [[nodiscard]] Row operator[](std::size_t row);
