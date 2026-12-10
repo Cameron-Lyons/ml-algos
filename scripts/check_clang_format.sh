@@ -4,14 +4,12 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${root}"
 
-if command -v clang-format-23 >/dev/null 2>&1; then
-  clang_format=(clang-format-23)
-elif command -v clang-format-22 >/dev/null 2>&1; then
-  clang_format=(clang-format-22)
-elif command -v clang-format >/dev/null 2>&1; then
-  clang_format=(clang-format)
-else
-  echo "clang-format not found" >&2
+if ! command -v clang-format-23 >/dev/null 2>&1; then
+  cat >&2 <<'EOF'
+clang-format-23 is required (CI installs LLVM 23).
+Install clang-format-23, then re-run: ./scripts/check_clang_format.sh
+Do not fall back to an unversioned clang-format; older majors disagree with CI.
+EOF
   exit 1
 fi
 
@@ -25,4 +23,4 @@ if ((${#files[@]} == 0)); then
   exit 1
 fi
 
-"${clang_format[@]}" --dry-run --Werror "${files[@]}"
+clang-format-23 --dry-run --Werror "${files[@]}"
