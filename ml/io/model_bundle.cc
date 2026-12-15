@@ -4,6 +4,7 @@
 #include <fstream>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 #include "ml/models/specs.h"
@@ -15,72 +16,41 @@ namespace {
 
 constexpr std::string_view kMagic = "MLALGOS";
 
-void WriteU8(std::string *out, std::uint8_t value) {
-  out->push_back(static_cast<char>(value));
-}
-
-void WriteU32(std::string *out, std::uint32_t value) {
-  for (unsigned shift = 0; shift < 32; shift += 8) {
-    out->push_back(static_cast<char>((value >> shift) & 0xffU));
+template <typename T> void WriteLe(std::string *out, T value) {
+  const std::uint64_t raw = value;
+  for (std::size_t byte = 0; byte < sizeof(T); ++byte) {
+    out->push_back(static_cast<char>((raw >> (byte * 8U)) & 0xffU));
   }
 }
 
-void WriteU64(std::string *out, std::uint64_t value) {
-  for (unsigned shift = 0; shift < 64; shift += 8) {
-    out->push_back(static_cast<char>((value >> shift) & 0xffU));
-  }
-}
-
-std::expected<std::uint8_t, std::string> ReadU8(std::string_view input,
-                                                std::size_t *offset) {
-  if (*offset + 1 > input.size()) {
-    return std::unexpected("unexpected end of model bundle");
-  }
-  const auto value = static_cast<std::uint8_t>(input[*offset]);
-  *offset += 1;
-  return value;
-}
-
-std::expected<std::uint32_t, std::string> ReadU32(std::string_view input,
-                                                  std::size_t *offset) {
-  if (*offset + 4 > input.size()) {
-    return std::unexpected("unexpected end of model bundle");
-  }
-  std::uint32_t value = 0;
-  for (unsigned shift = 0; shift < 32; shift += 8) {
-    const std::size_t byte_index = static_cast<std::size_t>(shift / 8U);
-    value |= static_cast<std::uint32_t>(
-                 static_cast<unsigned char>(input[*offset + byte_index]))
-             << shift;
-  }
-  *offset += 4;
-  return value;
-}
-
-std::expected<std::uint64_t, std::string> ReadU64(std::string_view input,
-                                                  std::size_t *offset) {
-  if (*offset + 8 > input.size()) {
+template <typename T>
+std::expected<T, std::string> ReadLe(std::string_view input,
+                                     std::size_t *offset) {
+  if (*offset + sizeof(T) > input.size()) {
     return std::unexpected("unexpected end of model bundle");
   }
   std::uint64_t value = 0;
-  for (unsigned shift = 0; shift < 64; shift += 8) {
-    const std::size_t byte_index = static_cast<std::size_t>(shift / 8U);
+  for (std::size_t byte = 0; byte < sizeof(T); ++byte) {
     value |= static_cast<std::uint64_t>(
-                 static_cast<unsigned char>(input[*offset + byte_index]))
-             << shift;
+                 static_cast<unsigned char>(input[*offset + byte]))
+             << (byte * 8U);
   }
-  *offset += 8;
-  return value;
+  *offset += sizeof(T);
+  if constexpr (std::is_same_v<T, std::uint64_t>) {
+    return value;
+  } else {
+    return static_cast<T>(value);
+  }
 }
 
 void WriteString(std::string *out, const std::string &text) {
-  WriteU32(out, static_cast<std::uint32_t>(text.size()));
+  WriteLe<std::uint32_t>(out, static_cast<std::uint32_t>(text.size()));
   out->append(text);
 }
 
 std::expected<std::string, std::string> ReadString(std::string_view input,
                                                    std::size_t *offset) {
-  auto size = ReadU32(input, offset);
+  auto size = ReadLe<std::uint32_t>(input, offset);
   if (!size) {
     return std::unexpected(size.error());
   }
@@ -93,7 +63,7 @@ std::expected<std::string, std::string> ReadString(std::string_view input,
 }
 
 void WriteStrings(std::string *out, const std::vector<std::string> &values) {
-  WriteU32(out, static_cast<std::uint32_t>(values.size()));
+  WriteLe<std::uint32_t>(out, static_cast<std::uint32_t>(values.size()));
   for (const auto &value : values) {
     WriteString(out, value);
   }
@@ -101,7 +71,7 @@ void WriteStrings(std::string *out, const std::vector<std::string> &values) {
 
 std::expected<std::vector<std::string>, std::string>
 ReadStrings(std::string_view input, std::size_t *offset) {
-  auto size = ReadU32(input, offset);
+  auto size = ReadLe<std::uint32_t>(input, offset);
   if (!size) {
     return std::unexpected(size.error());
   }
@@ -118,22 +88,22 @@ ReadStrings(std::string_view input, std::size_t *offset) {
 }
 
 void WriteInts(std::string *out, const std::vector<int> &values) {
-  WriteU32(out, static_cast<std::uint32_t>(values.size()));
+  WriteLe<std::uint32_t>(out, static_cast<std::uint32_t>(values.size()));
   for (int value : values) {
-    WriteU32(out, static_cast<std::uint32_t>(value));
+    WriteLe<std::uint32_t>(out, static_cast<std::uint32_t>(value));
   }
 }
 
 std::expected<std::vector<int>, std::string> ReadInts(std::string_view input,
                                                       std::size_t *offset) {
-  auto size = ReadU32(input, offset);
+  auto size = ReadLe<std::uint32_t>(input, offset);
   if (!size) {
     return std::unexpected(size.error());
   }
   std::vector<int> values;
   values.reserve(*size);
   for (std::uint32_t index = 0; index < *size; ++index) {
-    auto value = ReadU32(input, offset);
+    auto value = ReadLe<std::uint32_t>(input, offset);
     if (!value) {
       return std::unexpected(value.error());
     }
@@ -153,13 +123,14 @@ std::uint64_t Checksum(std::string_view input) {
 
 std::string SerializeBody(const ModelBundle &bundle) {
   std::string out;
-  WriteU8(&out, std::to_underlying(bundle.task));
+  WriteLe<std::uint8_t>(&out, std::to_underlying(bundle.task));
   WriteString(&out, bundle.estimator_name);
   WriteString(&out, bundle.schema.target_name);
   WriteStrings(&out, bundle.schema.feature_names);
   WriteInts(&out, bundle.class_labels);
 
-  WriteU32(&out, static_cast<std::uint32_t>(bundle.transformer_specs.size()));
+  WriteLe<std::uint32_t>(
+      &out, static_cast<std::uint32_t>(bundle.transformer_specs.size()));
   for (const auto &spec : bundle.transformer_specs) {
     WriteString(&out, preprocess::SerializeTransformerSpec(spec));
   }
@@ -181,8 +152,8 @@ std::expected<void, std::string> SaveModelBundle(const ModelBundle &bundle,
   const std::uint64_t checksum = Checksum(body);
   output.write(kMagic.data(), static_cast<std::streamsize>(kMagic.size()));
   std::string header;
-  WriteU32(&header, bundle.version);
-  WriteU64(&header, checksum);
+  WriteLe<std::uint32_t>(&header, bundle.version);
+  WriteLe<std::uint64_t>(&header, checksum);
   output.write(header.data(), static_cast<std::streamsize>(header.size()));
   output.write(body.data(), static_cast<std::streamsize>(body.size()));
   return {};
@@ -203,11 +174,11 @@ LoadModelBundle(const std::string &path) {
     return std::unexpected("invalid model bundle magic");
   }
   std::size_t offset = kMagic.size();
-  auto version = ReadU32(bytes, &offset);
+  auto version = ReadLe<std::uint32_t>(bytes, &offset);
   if (!version) {
     return std::unexpected(version.error());
   }
-  auto checksum = ReadU64(bytes, &offset);
+  auto checksum = ReadLe<std::uint64_t>(bytes, &offset);
   if (!checksum) {
     return std::unexpected(checksum.error());
   }
@@ -220,7 +191,7 @@ LoadModelBundle(const std::string &path) {
   bundle.version = *version;
   bundle.checksum = *checksum;
   std::size_t body_offset = 0;
-  auto task = ReadU8(body, &body_offset);
+  auto task = ReadLe<std::uint8_t>(body, &body_offset);
   if (!task) {
     return std::unexpected(task.error());
   }
@@ -245,7 +216,7 @@ LoadModelBundle(const std::string &path) {
     return std::unexpected(class_labels.error());
   }
   bundle.class_labels = std::move(*class_labels);
-  auto transformer_count = ReadU32(body, &body_offset);
+  auto transformer_count = ReadLe<std::uint32_t>(body, &body_offset);
   if (!transformer_count) {
     return std::unexpected(transformer_count.error());
   }

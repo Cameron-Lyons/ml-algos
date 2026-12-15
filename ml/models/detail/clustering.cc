@@ -8,21 +8,6 @@ namespace {
 
 constexpr int kNoiseLabel = -1;
 
-std::expected<DenseMatrix, std::string>
-ReadFeatureBlock(StateReader &reader, std::string_view shape_line_error,
-                 std::string_view shape_error, std::string_view row_line_error,
-                 std::string_view row_error) {
-  return reader.ReadLine(shape_line_error)
-      .and_then(
-          [&](std::string_view line) { return ParseShape(line, shape_error); })
-      .and_then([&](std::pair<std::size_t, std::size_t> shape) {
-        return ReadDoubleRowBlock(reader, shape.first, shape.second,
-                                  row_line_error, row_error)
-            .and_then(
-                [](std::vector<Vector> rows) { return MatrixFromRows(rows); });
-      });
-}
-
 std::vector<std::size_t> SeedCenters(const DenseMatrix &features,
                                      std::size_t center_count,
                                      std::mt19937 &rng) {
@@ -198,8 +183,6 @@ public:
   }
 
   std::size_t cluster_count() const { return centroids_.rows(); }
-
-  double inertia() const { return inertia_; }
 
   EstimatorSpec spec() const { return spec_; }
 
@@ -662,17 +645,7 @@ public:
     }
     LabelVector labels(features.rows(), 0);
     for (std::size_t row = 0; row < features.rows(); ++row) {
-      std::size_t nearest = 0;
-      double nearest_distance = std::numeric_limits<double>::infinity();
-      for (std::size_t train = 0; train < features_.rows(); ++train) {
-        const double distance =
-            ml::core::SquaredEuclideanDistance(features[row], features_[train]);
-        if (distance < nearest_distance) {
-          nearest_distance = distance;
-          nearest = train;
-        }
-      }
-      labels[row] = labels_[nearest];
+      labels[row] = labels_[NearestCentroid(features[row], features_)];
     }
     return labels;
   }
@@ -683,8 +656,7 @@ public:
 
   std::expected<std::string, std::string> SaveState() const {
     return std::format("{}\n", cluster_count_) +
-           SerializeFeatureRows(features_) +
-           std::format("{}\n", JoinFormatted(labels_));
+           SerializeStoredMatrixWithValues(features_, labels_);
   }
 
   std::expected<void, std::string> LoadState(std::string_view state) {

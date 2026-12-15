@@ -29,16 +29,37 @@ double AnomalyScoreFromPathLength(double avg_path_length, double sample_size) {
   return std::pow(2.0, -avg_path_length / normalizer);
 }
 
-std::vector<std::size_t> SampleFeatureFraction(std::size_t feature_count,
-                                               double feature_fraction,
-                                               std::mt19937 &rng) {
-  const std::size_t sampled_feature_count = std::max<std::size_t>(
-      1, static_cast<std::size_t>(std::round(
-             feature_fraction * static_cast<double>(feature_count))));
-  auto feature_indices = IotaVector<std::size_t>(feature_count);
-  std::ranges::shuffle(feature_indices, rng);
-  feature_indices.resize(sampled_feature_count);
-  return feature_indices;
+std::expected<LabelVector, std::string>
+PredictFromThreshold(std::expected<Vector, std::string> scores,
+                     double threshold) {
+  return scores.transform([threshold](const Vector &values) {
+    LabelVector labels(values.size(), 0);
+    for (std::size_t index = 0; index < values.size(); ++index) {
+      if (values[index] >= threshold) {
+        labels[index] = 1;
+      }
+    }
+    return labels;
+  });
+}
+
+std::expected<void, std::string>
+FitContaminationThreshold(std::expected<Vector, std::string> scores,
+                          double raw_contamination, double &threshold) {
+  if (!scores) {
+    return std::unexpected(scores.error());
+  }
+  if (scores->empty()) {
+    threshold = 0.0;
+    return {};
+  }
+  std::vector<double> sorted(scores->begin(), scores->end());
+  std::ranges::sort(sorted);
+  const double contamination = std::clamp(raw_contamination, 0.0, 0.5);
+  const std::size_t index = static_cast<std::size_t>(
+      std::floor((1.0 - contamination) * static_cast<double>(sorted.size())));
+  threshold = sorted[std::min(index, sorted.size() - 1)];
+  return {};
 }
 
 struct IsolationTreeNode {
@@ -227,11 +248,12 @@ public:
       std::ranges::shuffle(indices, rng);
       indices.resize(static_cast<std::size_t>(sample_size_));
       auto feature_indices =
-          SampleFeatureFraction(features.cols(), spec_.feature_fraction, rng);
+          SampleFeatureIndices(features.cols(), spec_.feature_fraction, rng);
       trees_.emplace_back(max_depth, std::move(feature_indices));
       trees_.back().Fit(features, indices, rng);
     }
-    return FitThreshold(features);
+    return FitContaminationThreshold(Score(features), spec_.contamination,
+                                     threshold_);
   }
 
   std::expected<Vector, std::string> Score(const DenseMatrix &features) const {
@@ -253,17 +275,7 @@ public:
 
   std::expected<LabelVector, std::string>
   Predict(const DenseMatrix &features) const {
-    auto scores = Score(features);
-    if (!scores) {
-      return std::unexpected(scores.error());
-    }
-    LabelVector labels(scores->size(), 0);
-    for (std::size_t index = 0; index < scores->size(); ++index) {
-      if ((*scores)[index] >= threshold_) {
-        labels[index] = 1;
-      }
-    }
-    return labels;
+    return PredictFromThreshold(Score(features), threshold_);
   }
 
   double threshold() const { return threshold_; }
@@ -271,13 +283,8 @@ public:
   EstimatorSpec spec() const { return spec_; }
 
   std::expected<std::string, std::string> SaveState() const {
-    std::string out =
-        std::format("{}\n{}\n{}\n", sample_size_, threshold_, trees_.size());
-    for (const auto &tree : trees_) {
-      const std::string state = tree.SaveState();
-      out += std::format("{}\n{}", state.size(), state);
-    }
-    return out;
+    return std::format("{}\n{}\n", sample_size_, threshold_) +
+           SerializeTreeEnsemble(trees_);
   }
 
   std::expected<void, std::string> LoadState(std::string_view state) {
@@ -315,24 +322,6 @@ public:
   }
 
 private:
-  std::expected<void, std::string> FitThreshold(const DenseMatrix &features) {
-    auto scores = Score(features);
-    if (!scores) {
-      return std::unexpected(scores.error());
-    }
-    if (scores->empty()) {
-      threshold_ = 0.0;
-      return {};
-    }
-    std::vector<double> sorted(scores->begin(), scores->end());
-    std::ranges::sort(sorted);
-    const double contamination = std::clamp(spec_.contamination, 0.0, 0.5);
-    const std::size_t index = static_cast<std::size_t>(
-        std::floor((1.0 - contamination) * static_cast<double>(sorted.size())));
-    threshold_ = sorted[std::min(index, sorted.size() - 1)];
-    return {};
-  }
-
   IsolationForestSpec spec_;
   int sample_size_ = 0;
   double threshold_ = 0.0;
@@ -400,7 +389,8 @@ public:
     for (std::size_t row = 0; row < features.rows(); ++row) {
       local_densities_[row] = LocalReachabilityDensity(neighborhoods[row]);
     }
-    return FitThreshold(features);
+    return FitContaminationThreshold(Score(features), spec_.contamination,
+                                     threshold_);
   }
 
   std::expected<Vector, std::string> Score(const DenseMatrix &features) const {
@@ -430,17 +420,7 @@ public:
 
   std::expected<LabelVector, std::string>
   Predict(const DenseMatrix &features) const {
-    auto scores = Score(features);
-    if (!scores) {
-      return std::unexpected(scores.error());
-    }
-    LabelVector labels(scores->size(), 0);
-    for (std::size_t index = 0; index < scores->size(); ++index) {
-      if ((*scores)[index] >= threshold_) {
-        labels[index] = 1;
-      }
-    }
-    return labels;
+    return PredictFromThreshold(Score(features), threshold_);
   }
 
   double threshold() const { return threshold_; }
@@ -472,18 +452,9 @@ public:
         })
         .and_then([this, &reader](Vector local_densities) {
           local_densities_ = std::move(local_densities);
-          return reader.ReadLine("invalid lof feature shape")
-              .and_then([](std::string_view line) {
-                return ParseShape(line, "lof feature shape");
-              });
-        })
-        .and_then([&reader](std::pair<std::size_t, std::size_t> shape) {
-          return ReadDoubleRowBlock(reader, shape.first, shape.second,
-                                    "invalid lof feature row",
-                                    "lof feature row")
-              .and_then([](std::vector<Vector> rows) {
-                return MatrixFromRows(rows);
-              });
+          return ReadFeatureBlock(reader, "invalid lof feature shape",
+                                  "lof feature shape",
+                                  "invalid lof feature row", "lof feature row");
         })
         .and_then(
             [this](DenseMatrix features) -> std::expected<void, std::string> {
@@ -507,20 +478,6 @@ private:
     const double mean_reachability =
         total_reachability / static_cast<double>(neighbors.size());
     return 1.0 / std::max(mean_reachability, kProbabilityFloor);
-  }
-
-  std::expected<void, std::string> FitThreshold(const DenseMatrix &features) {
-    auto scores = Score(features);
-    if (!scores) {
-      return std::unexpected(scores.error());
-    }
-    std::vector<double> sorted(scores->begin(), scores->end());
-    std::ranges::sort(sorted);
-    const double contamination = std::clamp(spec_.contamination, 0.0, 0.5);
-    const std::size_t index = static_cast<std::size_t>(
-        std::floor((1.0 - contamination) * static_cast<double>(sorted.size())));
-    threshold_ = sorted[std::min(index, sorted.size() - 1)];
-    return {};
   }
 
   LofSpec spec_;

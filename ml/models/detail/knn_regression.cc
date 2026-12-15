@@ -21,11 +21,12 @@ public:
   Predict(const DenseMatrix &features) const {
     Vector predictions(features.rows(), 0.0);
     for (std::size_t row = 0; row < features.rows(); ++row) {
-      predictions[row] = PredictKnnMean(
+      predictions[row] = PredictKnnRegressionRow(
           features[row], features_, targets_, spec_.k,
           [](auto query, auto train) {
             return ml::core::SquaredEuclideanDistance(query, train);
-          });
+          },
+          false);
     }
     return predictions;
   }
@@ -33,7 +34,7 @@ public:
   EstimatorSpec spec() const { return spec_; }
 
   std::expected<std::string, std::string> SaveState() const {
-    return SerializeStoredRegressionState(features_, targets_);
+    return SerializeStoredMatrixWithValues(features_, targets_);
   }
 
   std::expected<void, std::string> LoadState(std::string_view state) {
@@ -69,15 +70,12 @@ public:
   Predict(const DenseMatrix &features) const {
     Vector predictions(features.rows(), 0.0);
     for (std::size_t row = 0; row < features.rows(); ++row) {
-      predictions[row] = PredictKernelKnnMean(
+      predictions[row] = PredictKnnRegressionRow(
           features[row], features_, targets_, spec_.k,
           [this](auto query, auto train) {
             return ml::core::RbfKernel(query, train, gamma_);
           },
-          [](const std::pair<double, double> &lhs,
-             const std::pair<double, double> &rhs) {
-            return lhs.first > rhs.first;
-          });
+          true);
     }
     return predictions;
   }
@@ -85,7 +83,8 @@ public:
   EstimatorSpec spec() const { return spec_; }
 
   std::expected<std::string, std::string> SaveState() const {
-    return SerializeStoredKernelRegressionState(gamma_, features_, targets_);
+    return std::format("{}\n", gamma_) +
+           SerializeStoredMatrixWithValues(features_, targets_);
   }
 
   std::expected<void, std::string> LoadState(std::string_view state) {
