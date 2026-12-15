@@ -4,25 +4,14 @@
 
 namespace ml::models::detail {
 
-class LinearRegressionModel {
+namespace {
+
+class LinearCoefficientBase {
 public:
-  std::string_view name() const { return "linear"; }
-
-  std::expected<void, std::string> Fit(const DenseMatrix &features,
-                                       std::span<const double> targets) {
-    return NormalEquation(features, targets, 0.0)
-        .and_then([this](Vector solved) {
-          coefficients_ = std::move(solved);
-          return std::expected<void, std::string>{};
-        });
-  }
-
   std::expected<Vector, std::string>
   Predict(const DenseMatrix &features) const {
     return PredictLinear(coefficients_, features);
   }
-
-  EstimatorSpec spec() const { return LinearSpec{}; }
 
   std::expected<std::string, std::string> SaveState() const {
     return JoinFormatted(coefficients_);
@@ -35,11 +24,35 @@ public:
     });
   }
 
-private:
+protected:
+  std::expected<void, std::string>
+  FitNormalEquation(const DenseMatrix &features,
+                    std::span<const double> targets, double ridge_lambda) {
+    return NormalEquation(features, targets, ridge_lambda)
+        .and_then([this](Vector solved) {
+          coefficients_ = std::move(solved);
+          return std::expected<void, std::string>{};
+        });
+  }
+
   Vector coefficients_;
 };
 
-class RidgeRegressionModel {
+}
+
+class LinearRegressionModel : public LinearCoefficientBase {
+public:
+  std::string_view name() const { return "linear"; }
+
+  std::expected<void, std::string> Fit(const DenseMatrix &features,
+                                       std::span<const double> targets) {
+    return FitNormalEquation(features, targets, 0.0);
+  }
+
+  EstimatorSpec spec() const { return LinearSpec{}; }
+};
+
+class RidgeRegressionModel : public LinearCoefficientBase {
 public:
   explicit RidgeRegressionModel(RidgeSpec spec) : spec_(spec) {}
 
@@ -47,37 +60,16 @@ public:
 
   std::expected<void, std::string> Fit(const DenseMatrix &features,
                                        std::span<const double> targets) {
-    return NormalEquation(features, targets, spec_.lambda)
-        .and_then([this](Vector solved) {
-          coefficients_ = std::move(solved);
-          return std::expected<void, std::string>{};
-        });
-  }
-
-  std::expected<Vector, std::string>
-  Predict(const DenseMatrix &features) const {
-    return PredictLinear(coefficients_, features);
+    return FitNormalEquation(features, targets, spec_.lambda);
   }
 
   EstimatorSpec spec() const { return spec_; }
 
-  std::expected<std::string, std::string> SaveState() const {
-    return JoinFormatted(coefficients_);
-  }
-
-  std::expected<void, std::string> LoadState(std::string_view state) {
-    return ParseDoubles(state).and_then([this](Vector parsed) {
-      coefficients_ = std::move(parsed);
-      return std::expected<void, std::string>{};
-    });
-  }
-
 private:
   RidgeSpec spec_;
-  Vector coefficients_;
 };
 
-class LassoRegressionModel {
+class LassoRegressionModel : public LinearCoefficientBase {
 public:
   explicit LassoRegressionModel(LassoSpec spec) : spec_(spec) {}
 
@@ -90,30 +82,13 @@ public:
                                 {spec_.lambda, 0.0});
   }
 
-  std::expected<Vector, std::string>
-  Predict(const DenseMatrix &features) const {
-    return PredictLinear(coefficients_, features);
-  }
-
   EstimatorSpec spec() const { return spec_; }
-
-  std::expected<std::string, std::string> SaveState() const {
-    return JoinFormatted(coefficients_);
-  }
-
-  std::expected<void, std::string> LoadState(std::string_view state) {
-    return ParseDoubles(state).and_then([this](Vector parsed) {
-      coefficients_ = std::move(parsed);
-      return std::expected<void, std::string>{};
-    });
-  }
 
 private:
   LassoSpec spec_;
-  Vector coefficients_;
 };
 
-class ElasticNetRegressionModel {
+class ElasticNetRegressionModel : public LinearCoefficientBase {
 public:
   explicit ElasticNetRegressionModel(ElasticNetSpec spec) : spec_(spec) {}
 
@@ -128,27 +103,10 @@ public:
                                 {l1, l2});
   }
 
-  std::expected<Vector, std::string>
-  Predict(const DenseMatrix &features) const {
-    return PredictLinear(coefficients_, features);
-  }
-
   EstimatorSpec spec() const { return spec_; }
-
-  std::expected<std::string, std::string> SaveState() const {
-    return JoinFormatted(coefficients_);
-  }
-
-  std::expected<void, std::string> LoadState(std::string_view state) {
-    return ParseDoubles(state).and_then([this](Vector parsed) {
-      coefficients_ = std::move(parsed);
-      return std::expected<void, std::string>{};
-    });
-  }
 
 private:
   ElasticNetSpec spec_;
-  Vector coefficients_;
 };
 
 class LinearSvrRegressorModel {
@@ -198,37 +156,17 @@ public:
 
   std::expected<Vector, std::string>
   Predict(const DenseMatrix &features) const {
-    Vector predictions(features.rows(), bias_);
-    for (std::size_t row = 0; row < features.rows(); ++row) {
-      for (std::size_t col = 0; col < features.cols(); ++col) {
-        predictions[row] += weights_[col] * features[row][col];
-      }
-    }
-    return predictions;
+    return PredictBiasWeights(features, weights_, bias_);
   }
 
   EstimatorSpec spec() const { return spec_; }
 
   std::expected<std::string, std::string> SaveState() const {
-    return std::format("{}\n{}", bias_, JoinFormatted(weights_));
+    return SaveBiasWeightsState(bias_, weights_);
   }
 
   std::expected<void, std::string> LoadState(std::string_view state) {
-    StateReader reader(state);
-    return reader.ReadLine("invalid linear svr state")
-        .and_then([](std::string_view line) {
-          return ParseNumber<double>(line, "linear svr bias");
-        })
-        .and_then([this, &reader](double bias) {
-          bias_ = bias;
-          return reader.ReadLine("invalid linear svr weights");
-        })
-        .and_then([this](std::string_view line) {
-          return ParseDoubles(line).and_then([this](Vector parsed) {
-            weights_ = std::move(parsed);
-            return std::expected<void, std::string>{};
-          });
-        });
+    return LoadBiasWeightsState(state, "linear svr", bias_, weights_);
   }
 
 private:
@@ -271,37 +209,17 @@ public:
 
   std::expected<Vector, std::string>
   Predict(const DenseMatrix &features) const {
-    Vector predictions(features.rows(), bias_);
-    for (std::size_t row = 0; row < features.rows(); ++row) {
-      for (std::size_t col = 0; col < features.cols(); ++col) {
-        predictions[row] += weights_[col] * features[row][col];
-      }
-    }
-    return predictions;
+    return PredictBiasWeights(features, weights_, bias_);
   }
 
   EstimatorSpec spec() const { return spec_; }
 
   std::expected<std::string, std::string> SaveState() const {
-    return std::format("{}\n{}", bias_, JoinFormatted(weights_));
+    return SaveBiasWeightsState(bias_, weights_);
   }
 
   std::expected<void, std::string> LoadState(std::string_view state) {
-    StateReader reader(state);
-    return reader.ReadLine("invalid sgd regression state")
-        .and_then([](std::string_view line) {
-          return ParseNumber<double>(line, "sgd regression bias");
-        })
-        .and_then([this, &reader](double bias) {
-          bias_ = bias;
-          return reader.ReadLine("invalid sgd regression weights");
-        })
-        .and_then([this](std::string_view line) {
-          return ParseDoubles(line).and_then([this](Vector parsed) {
-            weights_ = std::move(parsed);
-            return std::expected<void, std::string>{};
-          });
-        });
+    return LoadBiasWeightsState(state, "sgd regression", bias_, weights_);
   }
 
 private:

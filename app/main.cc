@@ -1,3 +1,4 @@
+#include <array>
 #include <cstdlib>
 #include <expected>
 #include <format>
@@ -82,28 +83,11 @@ std::expected<std::string, std::string> RequireOption(const CommandArgs &args,
   return std::unexpected("missing required option " + key);
 }
 
-std::expected<double, std::string> ParseDoubleOption(const CommandArgs &args,
-                                                     const std::string &key,
-                                                     double fallback) {
+template <typename T>
+std::expected<T, std::string> ParseOption(const CommandArgs &args,
+                                          const std::string &key, T fallback) {
   if (const auto it = args.values.find(key); it != args.values.end()) {
-    return ParseNumber<double>(it->second, key);
-  }
-  return fallback;
-}
-
-std::expected<unsigned int, std::string>
-ParseUnsignedOption(const CommandArgs &args, const std::string &key,
-                    unsigned int fallback) {
-  if (const auto it = args.values.find(key); it != args.values.end()) {
-    return ParseNumber<unsigned int>(it->second, key);
-  }
-  return fallback;
-}
-
-std::expected<int, std::string>
-ParseIntOption(const CommandArgs &args, const std::string &key, int fallback) {
-  if (const auto it = args.values.find(key); it != args.values.end()) {
-    return ParseNumber<int>(it->second, key);
+    return ParseNumber<T>(it->second, key);
   }
   return fallback;
 }
@@ -141,20 +125,14 @@ ParseTransformers(const CommandArgs &args) {
 }
 
 std::string
-FormatConfusionMatrixJson(const std::vector<std::vector<std::size_t>> &matrix) {
-  return std::format("[{}]", ml::core::JoinJsonArrayRows(matrix));
-}
-
-std::string
 FormatClassificationMetricsJson(const ml::ClassificationSummary &summary) {
   return std::format(
       "\"classification\":{{\"accuracy\":{},\"macro_f1\":{},\"log_loss\":{},"
-      "\"labels\":[{}],\"confusion_matrix\":{}}}",
+      "\"labels\":[{}],\"confusion_matrix\":[{}]}}",
       summary.accuracy, summary.macro_f1,
       ml::core::FormatOptionalJson(summary.log_loss),
-      ml::core::JoinFormatted(
-          std::span<const int>(summary.labels.data(), summary.labels.size())),
-      FormatConfusionMatrixJson(summary.confusion_matrix));
+      ml::core::JoinFormatted(summary.labels),
+      ml::core::JoinJsonArrayRows(summary.confusion_matrix));
 }
 
 std::string FormatMetricsJson(const ml::EvaluationMetrics &metrics) {
@@ -232,17 +210,14 @@ std::string ToJson(const ml::ModelBundle &bundle) {
       bundle.version, ml::TaskName(bundle.task),
       ml::core::EscapeJson(bundle.estimator_name),
       ml::core::EscapeJson(bundle.schema.target_name), features,
-      ml::core::JoinFormatted(std::span<const int>(bundle.class_labels.data(),
-                                                   bundle.class_labels.size())),
-      transformers,
+      ml::core::JoinFormatted(bundle.class_labels), transformers,
       ml::core::EscapeJson(
           ml::models::SerializeEstimatorSpec(bundle.estimator_spec)));
 }
 
 std::string ToJsonPredictions(const ml::core::Vector &predictions) {
   return std::format("{{\"predictions\":[{}]}}",
-                     ml::core::JoinFormatted(std::span<const double>(
-                         predictions.data(), predictions.size())));
+                     ml::core::JoinFormatted(predictions));
 }
 
 void PrintOptionalMetric(std::string_view label,
@@ -298,11 +273,6 @@ void PrintTune(const ml::TuneReport &report) {
   }
 }
 
-std::string
-FormatAlgorithmListJson(const std::vector<std::string> &algorithms) {
-  return ml::core::JoinJsonQuoted(algorithms);
-}
-
 int HandleList(const CommandArgs &args) {
   if (const auto it = args.values.find("--task"); it != args.values.end()) {
     auto task = ParseTask(it->second);
@@ -315,7 +285,7 @@ int HandleList(const CommandArgs &args) {
           "{{\"task\":\"{}\",\"algorithms\":[{}],"
           "\"transformers\":[\"standard_scaler\",\"minmax_scaler\",\"pca\"]}}",
           ml::TaskName(*task),
-          FormatAlgorithmListJson(ml::AlgorithmsForTask(*task)));
+          ml::core::JoinJsonQuoted(ml::AlgorithmsForTask(*task)));
       return 0;
     }
     std::println("Task: {}", ml::TaskName(*task));
@@ -332,27 +302,24 @@ int HandleList(const CommandArgs &args) {
         "{{\"regression\":[{}],\"classification\":[{}],\"anomaly\":[{}],"
         "\"clustering\":[{}],"
         "\"transformers\":[\"standard_scaler\",\"minmax_scaler\",\"pca\"]}}",
-        FormatAlgorithmListJson(ml::AlgorithmsForTask(Task::kRegression)),
-        FormatAlgorithmListJson(ml::AlgorithmsForTask(Task::kClassification)),
-        FormatAlgorithmListJson(ml::AlgorithmsForTask(Task::kAnomalyDetection)),
-        FormatAlgorithmListJson(ml::AlgorithmsForTask(Task::kClustering)));
+        ml::core::JoinJsonQuoted(ml::AlgorithmsForTask(Task::kRegression)),
+        ml::core::JoinJsonQuoted(ml::AlgorithmsForTask(Task::kClassification)),
+        ml::core::JoinJsonQuoted(
+            ml::AlgorithmsForTask(Task::kAnomalyDetection)),
+        ml::core::JoinJsonQuoted(ml::AlgorithmsForTask(Task::kClustering)));
     return 0;
   }
-  std::println("Regression:");
-  for (const auto &algorithm : ml::AlgorithmsForTask(Task::kRegression)) {
-    std::println("  {}", algorithm);
-  }
-  std::println("Classification:");
-  for (const auto &algorithm : ml::AlgorithmsForTask(Task::kClassification)) {
-    std::println("  {}", algorithm);
-  }
-  std::println("Anomaly:");
-  for (const auto &algorithm : ml::AlgorithmsForTask(Task::kAnomalyDetection)) {
-    std::println("  {}", algorithm);
-  }
-  std::println("Clustering:");
-  for (const auto &algorithm : ml::AlgorithmsForTask(Task::kClustering)) {
-    std::println("  {}", algorithm);
+  constexpr std::array<std::pair<std::string_view, Task>, 4> kTaskSections = {{
+      {"Regression", Task::kRegression},
+      {"Classification", Task::kClassification},
+      {"Anomaly", Task::kAnomalyDetection},
+      {"Clustering", Task::kClustering},
+  }};
+  for (const auto &[label, task] : kTaskSections) {
+    std::println("{}:", label);
+    for (const auto &algorithm : ml::AlgorithmsForTask(task)) {
+      std::println("  {}", algorithm);
+    }
   }
   std::println("Transformers:\n  standard_scaler\n  minmax_scaler\n  pca");
   return 0;
@@ -483,14 +450,14 @@ int main(int argc, char *argv[]) {
     return 1;
   }
 
-  auto seed = ParseUnsignedOption(args, "--seed", 42U);
+  auto seed = ParseOption<unsigned int>(args, "--seed", 42U);
   if (!seed) {
     PrintError(seed.error());
     return 1;
   }
 
   if (command == "tune") {
-    auto fold_count = ParseIntOption(args, "--cv-folds", 5);
+    auto fold_count = ParseOption<int>(args, "--cv-folds", 5);
     if (!fold_count) {
       PrintError(fold_count.error());
       return 1;
@@ -523,7 +490,7 @@ int main(int argc, char *argv[]) {
     PrintError(estimator.error());
     return 1;
   }
-  auto ratio = ParseDoubleOption(args, "--test-ratio", 0.2);
+  auto ratio = ParseOption<double>(args, "--test-ratio", 0.2);
   if (!ratio) {
     PrintError(ratio.error());
     return 1;

@@ -3,6 +3,7 @@
 #include <format>
 #include <span>
 #include <string>
+#include <type_traits>
 
 #include "ml/core/format.h"
 #include "ml/core/parse.h"
@@ -61,69 +62,29 @@ std::expected<BaseEstimatorSpec, std::string>
 ParseBaseEstimatorSpec(std::string_view text) {
   return ParseEstimatorSpec(text).and_then(
       [](EstimatorSpec spec) -> std::expected<BaseEstimatorSpec, std::string> {
-        if (IsEnsembleSpec(spec)) {
-          return std::unexpected(
-              "ensemble specs cannot be used as base estimators");
-        }
         return std::visit(
-            Overload{[](const auto &value)
-                         -> std::expected<BaseEstimatorSpec, std::string> {
-                       return BaseEstimatorSpec(value);
-                     },
-                     [](const VotingRegressorSpec &)
-                         -> std::expected<BaseEstimatorSpec, std::string> {
-                       return std::unexpected(
-                           "ensemble specs cannot be used as base estimators");
-                     },
-                     [](const VotingClassifierSpec &)
-                         -> std::expected<BaseEstimatorSpec, std::string> {
-                       return std::unexpected(
-                           "ensemble specs cannot be used as base estimators");
-                     },
-                     [](const StackingRegressorSpec &)
-                         -> std::expected<BaseEstimatorSpec, std::string> {
-                       return std::unexpected(
-                           "ensemble specs cannot be used as base estimators");
-                     },
-                     [](const StackingClassifierSpec &)
-                         -> std::expected<BaseEstimatorSpec, std::string> {
-                       return std::unexpected(
-                           "ensemble specs cannot be used as base estimators");
-                     },
-                     [](const IsolationForestSpec &)
-                         -> std::expected<BaseEstimatorSpec, std::string> {
-                       return std::unexpected(
-                           "anomaly specs cannot be used as base estimators");
-                     },
-                     [](const LofSpec &)
-                         -> std::expected<BaseEstimatorSpec, std::string> {
-                       return std::unexpected(
-                           "anomaly specs cannot be used as base estimators");
-                     },
-                     [](const AgglomerativeSpec &)
-                         -> std::expected<BaseEstimatorSpec, std::string> {
-                       return std::unexpected(
-                           "clustering specs cannot be used as base "
-                           "estimators");
-                     },
-                     [](const KMeansSpec &)
-                         -> std::expected<BaseEstimatorSpec, std::string> {
-                       return std::unexpected(
-                           "clustering specs cannot be used as base "
-                           "estimators");
-                     },
-                     [](const DbscanSpec &)
-                         -> std::expected<BaseEstimatorSpec, std::string> {
-                       return std::unexpected(
-                           "clustering specs cannot be used as base "
-                           "estimators");
-                     },
-                     [](const GaussianMixtureSpec &)
-                         -> std::expected<BaseEstimatorSpec, std::string> {
-                       return std::unexpected(
-                           "clustering specs cannot be used as base "
-                           "estimators");
-                     }},
+            []<typename T>(const T &value)
+                -> std::expected<BaseEstimatorSpec, std::string> {
+              if constexpr (std::is_same_v<T, VotingRegressorSpec> ||
+                            std::is_same_v<T, VotingClassifierSpec> ||
+                            std::is_same_v<T, StackingRegressorSpec> ||
+                            std::is_same_v<T, StackingClassifierSpec>) {
+                return std::unexpected(
+                    "ensemble specs cannot be used as base estimators");
+              } else if constexpr (std::is_same_v<T, IsolationForestSpec> ||
+                                   std::is_same_v<T, LofSpec>) {
+                return std::unexpected(
+                    "anomaly specs cannot be used as base estimators");
+              } else if constexpr (std::is_same_v<T, AgglomerativeSpec> ||
+                                   std::is_same_v<T, KMeansSpec> ||
+                                   std::is_same_v<T, DbscanSpec> ||
+                                   std::is_same_v<T, GaussianMixtureSpec>) {
+                return std::unexpected(
+                    "clustering specs cannot be used as base estimators");
+              } else {
+                return BaseEstimatorSpec(value);
+              }
+            },
             spec);
       });
 }
@@ -155,6 +116,57 @@ ParseEstimatorList(std::string_view text) {
     specs.push_back(*spec);
   }
   return specs;
+}
+
+template <typename Spec>
+std::expected<EstimatorSpec, std::string>
+ParseIterativeSpec(const ml::core::KeyedFields &values) {
+  Spec spec;
+  return AssignFieldIfPresent(spec.learning_rate, values, "learning_rate")
+      .and_then([&] {
+        return AssignFieldIfPresent(spec.max_iterations, values,
+                                    "max_iterations");
+      })
+      .transform([&] { return EstimatorSpec(spec); });
+}
+
+template <typename Spec>
+std::expected<EstimatorSpec, std::string>
+ParseSgdSpec(const ml::core::KeyedFields &values) {
+  Spec spec;
+  return AssignFieldIfPresent(spec.learning_rate, values, "learning_rate")
+      .and_then([&] {
+        return AssignFieldIfPresent(spec.max_iterations, values,
+                                    "max_iterations");
+      })
+      .and_then(
+          [&] { return AssignFieldIfPresent(spec.alpha, values, "alpha"); })
+      .transform([&] { return EstimatorSpec(spec); });
+}
+
+template <typename Spec>
+std::expected<EstimatorSpec, std::string>
+ParseStackingSpec(const ml::core::KeyedFields &values, std::string_view label) {
+  const auto estimators = values.find("estimators");
+  const auto final_estimator = values.find("final");
+  if (estimators == values.end()) {
+    return std::unexpected(std::format("{} requires estimators", label));
+  }
+  if (final_estimator == values.end()) {
+    return std::unexpected(std::format("{} requires final estimator", label));
+  }
+  Spec spec;
+  return AssignFieldIfPresent(spec.cv_folds, values, "cv_folds")
+      .and_then([&] { return AssignFieldIfPresent(spec.seed, values, "seed"); })
+      .and_then([&] { return ParseBaseEstimatorSpec(final_estimator->second); })
+      .and_then([&](BaseEstimatorSpec parsed) {
+        spec.final_estimator = std::move(parsed);
+        return ParseEstimatorList(estimators->second);
+      })
+      .transform([&](std::vector<BaseEstimatorSpec> parsed) {
+        spec.estimators = std::move(parsed);
+        return EstimatorSpec(spec);
+      });
 }
 
 }
@@ -528,15 +540,7 @@ ParseEstimatorSpec(std::string_view text) {
         .transform([&] { return EstimatorSpec(spec); });
   }
   if (id == "sgd_regression") {
-    SgdRegressionSpec spec;
-    return AssignFieldIfPresent(spec.learning_rate, values, "learning_rate")
-        .and_then([&] {
-          return AssignFieldIfPresent(spec.max_iterations, values,
-                                      "max_iterations");
-        })
-        .and_then(
-            [&] { return AssignFieldIfPresent(spec.alpha, values, "alpha"); })
-        .transform([&] { return EstimatorSpec(spec); });
+    return ParseSgdSpec<SgdRegressionSpec>(values);
   }
   if (id == "mlp") {
     MlpSpec spec;
@@ -562,31 +566,13 @@ ParseEstimatorSpec(std::string_view text) {
         .transform([&] { return EstimatorSpec(spec); });
   }
   if (id == "logistic") {
-    LogisticSpec spec;
-    return AssignFieldIfPresent(spec.learning_rate, values, "learning_rate")
-        .and_then([&] {
-          return AssignFieldIfPresent(spec.max_iterations, values,
-                                      "max_iterations");
-        })
-        .transform([&] { return EstimatorSpec(spec); });
+    return ParseIterativeSpec<LogisticSpec>(values);
   }
   if (id == "one_vs_rest_logistic") {
-    OneVsRestLogisticSpec spec;
-    return AssignFieldIfPresent(spec.learning_rate, values, "learning_rate")
-        .and_then([&] {
-          return AssignFieldIfPresent(spec.max_iterations, values,
-                                      "max_iterations");
-        })
-        .transform([&] { return EstimatorSpec(spec); });
+    return ParseIterativeSpec<OneVsRestLogisticSpec>(values);
   }
   if (id == "softmax") {
-    SoftmaxSpec spec;
-    return AssignFieldIfPresent(spec.learning_rate, values, "learning_rate")
-        .and_then([&] {
-          return AssignFieldIfPresent(spec.max_iterations, values,
-                                      "max_iterations");
-        })
-        .transform([&] { return EstimatorSpec(spec); });
+    return ParseIterativeSpec<SoftmaxSpec>(values);
   }
   if (id == "gaussian_nb") {
     GaussianNbSpec spec;
@@ -623,15 +609,7 @@ ParseEstimatorSpec(std::string_view text) {
         .transform([&] { return EstimatorSpec(spec); });
   }
   if (id == "sgd_classification") {
-    SgdClassificationSpec spec;
-    return AssignFieldIfPresent(spec.learning_rate, values, "learning_rate")
-        .and_then([&] {
-          return AssignFieldIfPresent(spec.max_iterations, values,
-                                      "max_iterations");
-        })
-        .and_then(
-            [&] { return AssignFieldIfPresent(spec.alpha, values, "alpha"); })
-        .transform([&] { return EstimatorSpec(spec); });
+    return ParseSgdSpec<SgdClassificationSpec>(values);
   }
   if (id == "isolation_forest") {
     IsolationForestSpec spec;
@@ -744,52 +722,12 @@ ParseEstimatorSpec(std::string_view text) {
     });
   }
   if (id == "stacking_regressor") {
-    const auto estimators = values.find("estimators");
-    const auto final_estimator = values.find("final");
-    if (estimators == values.end()) {
-      return std::unexpected("stacking regressor requires estimators");
-    }
-    if (final_estimator == values.end()) {
-      return std::unexpected("stacking regressor requires final estimator");
-    }
-    StackingRegressorSpec spec;
-    return AssignFieldIfPresent(spec.cv_folds, values, "cv_folds")
-        .and_then(
-            [&] { return AssignFieldIfPresent(spec.seed, values, "seed"); })
-        .and_then(
-            [&] { return ParseBaseEstimatorSpec(final_estimator->second); })
-        .and_then([&](BaseEstimatorSpec parsed) {
-          spec.final_estimator = std::move(parsed);
-          return ParseEstimatorList(estimators->second);
-        })
-        .transform([&](std::vector<BaseEstimatorSpec> parsed) {
-          spec.estimators = std::move(parsed);
-          return EstimatorSpec(spec);
-        });
+    return ParseStackingSpec<StackingRegressorSpec>(values,
+                                                    "stacking regressor");
   }
   if (id == "stacking_classifier") {
-    const auto estimators = values.find("estimators");
-    const auto final_estimator = values.find("final");
-    if (estimators == values.end()) {
-      return std::unexpected("stacking classifier requires estimators");
-    }
-    if (final_estimator == values.end()) {
-      return std::unexpected("stacking classifier requires final estimator");
-    }
-    StackingClassifierSpec spec;
-    return AssignFieldIfPresent(spec.cv_folds, values, "cv_folds")
-        .and_then(
-            [&] { return AssignFieldIfPresent(spec.seed, values, "seed"); })
-        .and_then(
-            [&] { return ParseBaseEstimatorSpec(final_estimator->second); })
-        .and_then([&](BaseEstimatorSpec parsed) {
-          spec.final_estimator = std::move(parsed);
-          return ParseEstimatorList(estimators->second);
-        })
-        .transform([&](std::vector<BaseEstimatorSpec> parsed) {
-          spec.estimators = std::move(parsed);
-          return EstimatorSpec(spec);
-        });
+    return ParseStackingSpec<StackingClassifierSpec>(values,
+                                                     "stacking classifier");
   }
 
   return std::unexpected("unknown estimator spec: " + std::string(id));

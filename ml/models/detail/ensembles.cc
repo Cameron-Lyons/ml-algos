@@ -26,121 +26,108 @@ MakeBaseClassifier(const BaseEstimatorSpec &spec, std::size_t class_count) {
       spec);
 }
 
-std::expected<std::vector<Regressor>, std::string>
-MakeBaseRegressors(std::span<const BaseEstimatorSpec> specs) {
+template <typename T>
+std::vector<T> SelectByIndices(std::span<const T> values,
+                               std::span<const std::size_t> indices) {
+  std::vector<T> selected;
+  selected.reserve(indices.size());
+  for (std::size_t index : indices) {
+    selected.push_back(values[index]);
+  }
+  return selected;
+}
+
+template <typename Model, typename MakeModel>
+std::expected<std::vector<Model>, std::string>
+MakeBaseModels(std::span<const BaseEstimatorSpec> specs, MakeModel make_model) {
   if (specs.empty()) {
     return std::unexpected("ensemble requires at least one base estimator");
   }
-  std::vector<Regressor> models;
+  std::vector<Model> models;
   models.reserve(specs.size());
   for (const auto &spec : specs) {
-    auto model = MakeBaseRegressor(spec);
+    auto model = make_model(spec);
     if (!model) {
       return std::unexpected(model.error());
     }
     models.push_back(std::move(*model));
   }
   return models;
+}
+
+std::expected<std::vector<Regressor>, std::string>
+MakeBaseRegressors(std::span<const BaseEstimatorSpec> specs) {
+  return MakeBaseModels<Regressor>(specs, MakeBaseRegressor);
 }
 
 std::expected<std::vector<Classifier>, std::string>
 MakeBaseClassifiers(std::span<const BaseEstimatorSpec> specs,
                     std::size_t class_count) {
-  if (specs.empty()) {
-    return std::unexpected("ensemble requires at least one base estimator");
-  }
-  std::vector<Classifier> models;
-  models.reserve(specs.size());
-  for (const auto &spec : specs) {
-    auto model = MakeBaseClassifier(spec, class_count);
-    if (!model) {
-      return std::unexpected(model.error());
-    }
-    models.push_back(std::move(*model));
-  }
-  return models;
+  return MakeBaseModels<Classifier>(specs, [class_count](const auto &spec) {
+    return MakeBaseClassifier(spec, class_count);
+  });
 }
 
-std::string SaveRegressorStates(const std::vector<Regressor> &models) {
-  std::string out = std::format("{}\n", models.size());
-  for (const auto &model : models) {
-    const auto state = model.SaveState();
-    const std::string payload = state ? *state : "";
-    out += std::format("{}\n{}", payload.size(), payload);
-  }
-  return out;
+template <typename Model> std::string SaveModelStateChunk(const Model &model) {
+  const auto state = model.SaveState();
+  const std::string payload = state ? *state : "";
+  return std::format("{}\n{}", payload.size(), payload);
 }
 
+template <typename Model>
 std::expected<void, std::string>
-LoadRegressorStates(StateReader &reader, std::vector<Regressor> &models) {
-  return reader.ReadLine("invalid ensemble regressor count")
-      .and_then([](std::string_view line) {
-        return ParseNumber<std::size_t>(line, "ensemble regressor count");
+LoadModelStateChunk(StateReader &reader, Model &model,
+                    std::string_view size_error, std::string_view size_label,
+                    std::string_view state_error) {
+  return reader.ReadLine(size_error)
+      .and_then([size_label](std::string_view line) {
+        return ParseNumber<std::size_t>(line, size_label);
       })
-      .and_then([&](std::size_t count) -> std::expected<void, std::string> {
-        if (count != models.size()) {
-          return std::unexpected("ensemble regressor count mismatch");
-        }
-        for (auto &model : models) {
-          auto loaded = reader.ReadLine("invalid ensemble regressor state size")
-                            .and_then([&](std::string_view line) {
-                              return ParseNumber<std::size_t>(
-                                  line, "ensemble regressor state size");
-                            })
-                            .and_then([&](std::size_t size) {
-                              return reader.ReadChunk(
-                                  size, "invalid ensemble regressor state");
-                            })
-                            .and_then([&](std::string_view buffer) {
-                              return model.LoadState(buffer);
-                            });
-          if (!loaded) {
-            return std::unexpected(loaded.error());
-          }
-        }
-        return std::expected<void, std::string>{};
+      .and_then([&reader, state_error](std::size_t size) {
+        return reader.ReadChunk(size, state_error);
+      })
+      .and_then([&model](std::string_view buffer) {
+        return model.LoadState(buffer);
       });
 }
 
-std::string SaveClassifierStates(const std::vector<Classifier> &models) {
+template <typename Model>
+std::string SaveModelStates(const std::vector<Model> &models) {
   std::string out = std::format("{}\n", models.size());
   for (const auto &model : models) {
-    const auto state = model.SaveState();
-    const std::string payload = state ? *state : "";
-    out += std::format("{}\n{}", payload.size(), payload);
+    out += SaveModelStateChunk(model);
   }
   return out;
 }
 
-std::expected<void, std::string>
-LoadClassifierStates(StateReader &reader, std::vector<Classifier> &models) {
-  return reader.ReadLine("invalid ensemble classifier count")
-      .and_then([](std::string_view line) {
-        return ParseNumber<std::size_t>(line, "ensemble classifier count");
+template <typename Model>
+std::expected<void, std::string> LoadModelStates(StateReader &reader,
+                                                 std::vector<Model> &models,
+                                                 std::string_view role) {
+  return reader.ReadLine(std::format("invalid ensemble {} count", role))
+      .and_then([role](std::string_view line) {
+        return ParseNumber<std::size_t>(line,
+                                        std::format("ensemble {} count", role));
       })
       .and_then([&](std::size_t count) -> std::expected<void, std::string> {
         if (count != models.size()) {
-          return std::unexpected("ensemble classifier count mismatch");
+          return std::unexpected(
+              std::format("ensemble {} count mismatch", role));
         }
+        const std::string size_error =
+            std::format("invalid ensemble {} state size", role);
+        const std::string size_label =
+            std::format("ensemble {} state size", role);
+        const std::string state_error =
+            std::format("invalid ensemble {} state", role);
         for (auto &model : models) {
-          auto loaded =
-              reader.ReadLine("invalid ensemble classifier state size")
-                  .and_then([&](std::string_view line) {
-                    return ParseNumber<std::size_t>(
-                        line, "ensemble classifier state size");
-                  })
-                  .and_then([&](std::size_t size) {
-                    return reader.ReadChunk(
-                        size, "invalid ensemble classifier state");
-                  })
-                  .and_then([&](std::string_view buffer) {
-                    return model.LoadState(buffer);
-                  });
-          if (!loaded) {
+          if (auto loaded = LoadModelStateChunk(reader, model, size_error,
+                                                size_label, state_error);
+              !loaded) {
             return std::unexpected(loaded.error());
           }
         }
-        return std::expected<void, std::string>{};
+        return {};
       });
 }
 class VotingRegressorModel {
@@ -192,7 +179,7 @@ public:
   EstimatorSpec spec() const { return spec_; }
 
   std::expected<std::string, std::string> SaveState() const {
-    return SaveRegressorStates(estimators_);
+    return SaveModelStates(estimators_);
   }
 
   std::expected<void, std::string> LoadState(std::string_view state) {
@@ -202,7 +189,7 @@ public:
     }
     estimators_ = std::move(*models);
     StateReader reader(state);
-    return LoadRegressorStates(reader, estimators_);
+    return LoadModelStates(reader, estimators_, "regressor");
   }
 
 private:
@@ -291,7 +278,7 @@ public:
 
   std::expected<std::string, std::string> SaveState() const {
     return std::format("{}\n{}", class_count_, spec_.use_proba ? 1 : 0) +
-           SaveClassifierStates(estimators_);
+           SaveModelStates(estimators_);
   }
 
   std::expected<void, std::string> LoadState(std::string_view state) {
@@ -321,7 +308,7 @@ public:
             return std::unexpected(models.error());
           }
           estimators_ = std::move(*models);
-          return LoadClassifierStates(reader, estimators_);
+          return LoadModelStates(reader, estimators_, "classifier");
         });
   }
 
@@ -365,7 +352,7 @@ public:
           return std::unexpected(model.error());
         }
         const DenseMatrix train_features = features.SliceRows(fold.train);
-        const Vector train_targets = SelectTargets(targets, fold.train);
+        const Vector train_targets = SelectByIndices(targets, fold.train);
         if (auto status = (*model).Fit(train_features, train_targets);
             !status) {
           return std::unexpected(status.error());
@@ -417,11 +404,8 @@ public:
   EstimatorSpec spec() const { return spec_; }
 
   std::expected<std::string, std::string> SaveState() const {
-    std::string out = SaveRegressorStates(estimators_);
-    const auto final_state = final_estimator_->SaveState();
-    const std::string payload = final_state ? *final_state : "";
-    out += std::format("{}\n{}", payload.size(), payload);
-    return out;
+    return SaveModelStates(estimators_) +
+           SaveModelStateChunk(*final_estimator_);
   }
 
   std::expected<void, std::string> LoadState(std::string_view state) {
@@ -436,21 +420,12 @@ public:
     estimators_ = std::move(*base_models);
     final_estimator_ = std::move(*final_model);
     StateReader reader(state);
-    return LoadRegressorStates(reader, estimators_)
-        .and_then([&] {
-          return reader.ReadLine("invalid stacking regressor final state size");
-        })
-        .and_then([&](std::string_view line) {
-          return ParseNumber<std::size_t>(
-              line, "stacking regressor final state size");
-        })
-        .and_then([&](std::size_t size) {
-          return reader.ReadChunk(size,
-                                  "invalid stacking regressor final state");
-        })
-        .and_then([&](std::string_view buffer) {
-          return final_estimator_->LoadState(buffer);
-        });
+    return LoadModelStates(reader, estimators_, "regressor").and_then([&] {
+      return LoadModelStateChunk(reader, *final_estimator_,
+                                 "invalid stacking regressor final state size",
+                                 "stacking regressor final state size",
+                                 "invalid stacking regressor final state");
+    });
   }
 
 private:
@@ -496,7 +471,7 @@ public:
           return std::unexpected(model.error());
         }
         const DenseMatrix train_features = features.SliceRows(fold.train);
-        const LabelVector train_labels = SelectLabels(labels, fold.train);
+        const LabelVector train_labels = SelectByIndices(labels, fold.train);
         if (auto status = (*model).Fit(train_features, train_labels); !status) {
           return std::unexpected(status.error());
         }
@@ -561,12 +536,8 @@ public:
   EstimatorSpec spec() const { return spec_; }
 
   std::expected<std::string, std::string> SaveState() const {
-    return std::format("{}\n", class_count_) +
-           SaveClassifierStates(estimators_) + [&] {
-             const auto final_state = final_estimator_->SaveState();
-             const std::string payload = final_state ? *final_state : "";
-             return std::format("{}\n{}", payload.size(), payload);
-           }();
+    return std::format("{}\n", class_count_) + SaveModelStates(estimators_) +
+           SaveModelStateChunk(*final_estimator_);
   }
 
   std::expected<void, std::string> LoadState(std::string_view state) {
@@ -591,22 +562,14 @@ public:
           }
           estimators_ = std::move(*base_models);
           final_estimator_ = std::move(*final_model);
-          return LoadClassifierStates(reader, estimators_);
+          return LoadModelStates(reader, estimators_, "classifier");
         })
         .and_then([&] {
-          return reader.ReadLine(
-              "invalid stacking classifier final state size");
-        })
-        .and_then([&](std::string_view line) {
-          return ParseNumber<std::size_t>(
-              line, "stacking classifier final state size");
-        })
-        .and_then([&](std::size_t size) {
-          return reader.ReadChunk(size,
-                                  "invalid stacking classifier final state");
-        })
-        .and_then([&](std::string_view buffer) {
-          return final_estimator_->LoadState(buffer);
+          return LoadModelStateChunk(
+              reader, *final_estimator_,
+              "invalid stacking classifier final state size",
+              "stacking classifier final state size",
+              "invalid stacking classifier final state");
         });
   }
 

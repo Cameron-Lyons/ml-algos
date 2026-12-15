@@ -342,6 +342,14 @@ BuildShuffledOrder(const TabularDataset &dataset, Task task, bool stratified,
   return order;
 }
 
+Vector LabelsToDoubles(std::span<const int> labels) {
+  Vector output(labels.size(), 0.0);
+  for (std::size_t index = 0; index < labels.size(); ++index) {
+    output[index] = static_cast<double>(labels[index]);
+  }
+  return output;
+}
+
 }
 
 Pipeline::Pipeline(Task task,
@@ -402,68 +410,23 @@ std::expected<void, std::string> Pipeline::Fit(const TabularDataset &dataset) {
     return std::unexpected(validation.error());
   }
 
-  DenseMatrix transformed = dataset.features;
   class_labels_.clear();
-
-  if (task_ == Task::kAnomalyDetection || task_ == Task::kClustering) {
-    auto init = EnsureInitializedForFit(0);
-    if (!init) {
-      return std::unexpected(init.error());
-    }
-    for (auto &transformer : transformers_) {
-      auto status = transformer->Fit(transformed);
-      if (!status) {
-        return std::unexpected(status.error());
-      }
-      auto next = transformer->Transform(transformed);
-      if (!next) {
-        return std::unexpected(next.error());
-      }
-      transformed = std::move(*next);
-    }
-    auto status = task_ == Task::kAnomalyDetection
-                      ? anomaly_detector_->Fit(transformed)
-                      : clusterer_->Fit(transformed);
-    if (!status) {
-      return std::unexpected(status.error());
-    }
-    fitted_ = true;
-    return {};
-  }
-
+  LabelVector encoded_targets;
   if (task_ == Task::kClassification) {
     auto encoded = EncodeLabels(dataset.targets);
     if (!encoded) {
       return std::unexpected(encoded.error());
     }
-    class_labels_ = encoded->original;
-    auto init = EnsureInitializedForFit(class_labels_.size());
-    if (!init) {
-      return std::unexpected(init.error());
-    }
-    for (auto &transformer : transformers_) {
-      auto status = transformer->Fit(transformed);
-      if (!status) {
-        return std::unexpected(status.error());
-      }
-      auto next = transformer->Transform(transformed);
-      if (!next) {
-        return std::unexpected(next.error());
-      }
-      transformed = std::move(*next);
-    }
-    auto status = classifier_->Fit(transformed, encoded->encoded);
-    if (!status) {
-      return std::unexpected(status.error());
-    }
-    fitted_ = true;
-    return {};
+    class_labels_ = std::move(encoded->original);
+    encoded_targets = std::move(encoded->encoded);
   }
 
-  auto init = EnsureInitializedForFit(0);
+  auto init = EnsureInitializedForFit(class_labels_.size());
   if (!init) {
     return std::unexpected(init.error());
   }
+
+  DenseMatrix transformed = dataset.features;
   for (auto &transformer : transformers_) {
     auto status = transformer->Fit(transformed);
     if (!status) {
@@ -475,7 +438,13 @@ std::expected<void, std::string> Pipeline::Fit(const TabularDataset &dataset) {
     }
     transformed = std::move(*next);
   }
-  auto status = regressor_->Fit(transformed, dataset.targets);
+
+  auto status = task_ == Task::kAnomalyDetection
+                    ? anomaly_detector_->Fit(transformed)
+                : task_ == Task::kClustering ? clusterer_->Fit(transformed)
+                : task_ == Task::kClassification
+                    ? classifier_->Fit(transformed, encoded_targets)
+                    : regressor_->Fit(transformed, dataset.targets);
   if (!status) {
     return std::unexpected(status.error());
   }
@@ -512,29 +481,15 @@ Pipeline::Predict(const DenseMatrix &features) const {
     return anomaly_detector_->Score(*transformed);
   }
   if (task_ == Task::kClustering) {
-    auto assignments = clusterer_->Predict(*transformed);
-    if (!assignments) {
-      return std::unexpected(assignments.error());
-    }
-    Vector output(assignments->size(), 0.0);
-    for (std::size_t index = 0; index < assignments->size(); ++index) {
-      output[index] = static_cast<double>((*assignments)[index]);
-    }
-    return output;
+    return clusterer_->Predict(*transformed).transform([](LabelVector labels) {
+      return LabelsToDoubles(labels);
+    });
   }
-  auto predicted = classifier_->Predict(*transformed);
-  if (!predicted) {
-    return std::unexpected(predicted.error());
-  }
-  auto decoded = DecodeLabels(*predicted, class_labels_);
-  if (!decoded) {
-    return std::unexpected(decoded.error());
-  }
-  Vector output(decoded->size(), 0.0);
-  for (std::size_t index = 0; index < decoded->size(); ++index) {
-    output[index] = static_cast<double>((*decoded)[index]);
-  }
-  return output;
+  return classifier_->Predict(*transformed)
+      .and_then([this](LabelVector predicted) {
+        return DecodeLabels(predicted, class_labels_);
+      })
+      .transform([](LabelVector decoded) { return LabelsToDoubles(decoded); });
 }
 
 std::expected<DenseMatrix, std::string>

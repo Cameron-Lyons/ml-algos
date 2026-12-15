@@ -93,12 +93,6 @@ ReadTreeSplitChildren(ml::core::StateReader &reader, std::size_t feature,
   });
 }
 
-inline std::string
-FormatClassificationTreeHeader(int class_count,
-                               std::span<const std::size_t> indices) {
-  return std::format("{}\n{}", class_count, FormatFeatureIndices(indices));
-}
-
 }
 
 #endif

@@ -72,25 +72,11 @@ public:
   EstimatorSpec spec() const { return spec_; }
 
   std::expected<std::string, std::string> SaveState() const {
-    return std::format("{}\n{}", bias_, JoinFormatted(weights_));
+    return SaveBiasWeightsState(bias_, weights_);
   }
 
   std::expected<void, std::string> LoadState(std::string_view state) {
-    StateReader reader(state);
-    return reader.ReadLine("invalid logistic state")
-        .and_then([](std::string_view line) {
-          return ParseNumber<double>(line, "logistic bias");
-        })
-        .and_then([this, &reader](double bias) {
-          bias_ = bias;
-          return reader.ReadLine("invalid logistic weights");
-        })
-        .and_then([this](std::string_view line) {
-          return ParseDoubles(line).and_then([this](Vector parsed) {
-            weights_ = std::move(parsed);
-            return std::expected<void, std::string>{};
-          });
-        });
+    return LoadBiasWeightsState(state, "logistic", bias_, weights_);
   }
 
 private:
@@ -179,55 +165,12 @@ public:
   EstimatorSpec spec() const { return spec_; }
 
   std::expected<std::string, std::string> SaveState() const {
-    std::string out =
-        std::format("{}\n{}\n", class_count_, JoinFormatted(biases_));
-    for (std::size_t row = 0; row < weights_.rows(); ++row) {
-      out += std::format("{}\n", JoinFormatted(weights_[row]));
-    }
-    return out;
+    return SaveLinearClassWeightsState(class_count_, biases_, weights_);
   }
 
   std::expected<void, std::string> LoadState(std::string_view state) {
-    StateReader reader(state);
-    return reader.ReadLine("invalid one-vs-rest logistic class count")
-        .and_then([](std::string_view line) {
-          return ParseNumber<std::size_t>(line,
-                                          "one-vs-rest logistic class count");
-        })
-        .and_then([this, &reader](std::size_t class_count) {
-          class_count_ = class_count;
-          return reader.ReadLine("invalid one-vs-rest logistic biases");
-        })
-        .and_then(
-            [this](std::string_view line) -> std::expected<void, std::string> {
-              return ParseDoubles(line).and_then(
-                  [this](Vector biases) -> std::expected<void, std::string> {
-                    if (biases.size() != class_count_) {
-                      return std::unexpected<std::string>(
-                          "invalid one-vs-rest logistic biases");
-                    }
-                    biases_ = std::move(biases);
-                    return std::expected<void, std::string>{};
-                  });
-            })
-        .and_then([this, &reader]() -> std::expected<void, std::string> {
-          return ReadRemainingDoubleRows(
-                     reader, "invalid one-vs-rest logistic weight row")
-              .and_then([this](std::vector<Vector> rows)
-                            -> std::expected<void, std::string> {
-                for (const Vector &row : rows) {
-                  if (row.size() != class_count_) {
-                    return std::unexpected<std::string>(
-                        "invalid one-vs-rest logistic weight row");
-                  }
-                }
-                return MatrixFromRows(rows).and_then(
-                    [this](DenseMatrix matrix) {
-                      weights_ = std::move(matrix);
-                      return std::expected<void, std::string>{};
-                    });
-              });
-        });
+    return LoadLinearClassWeightsState(state, "one-vs-rest logistic",
+                                       class_count_, biases_, weights_);
   }
 
 private:
@@ -291,21 +234,7 @@ public:
 
   std::expected<DenseMatrix, std::string>
   PredictProba(const DenseMatrix &features) const {
-    DenseMatrix out(features.rows(), class_count_, 0.0);
-    for (std::size_t row = 0; row < features.rows(); ++row) {
-      Vector logits(class_count_, 0.0);
-      for (std::size_t cls = 0; cls < class_count_; ++cls) {
-        logits[cls] = biases_[cls];
-        for (std::size_t col = 0; col < features.cols(); ++col) {
-          logits[cls] += weights_[col][cls] * features[row][col];
-        }
-      }
-      const Vector probabilities = Softmax(logits);
-      for (std::size_t cls = 0; cls < class_count_; ++cls) {
-        out[row][cls] = probabilities[cls];
-      }
-    }
-    return out;
+    return SoftmaxRows(PredictLinearScores(features, weights_, biases_));
   }
 
   std::vector<int> classes() const { return MakeClassLabels(class_count_); }
@@ -313,53 +242,12 @@ public:
   EstimatorSpec spec() const { return spec_; }
 
   std::expected<std::string, std::string> SaveState() const {
-    std::string out =
-        std::format("{}\n{}\n", class_count_, JoinFormatted(biases_));
-    for (std::size_t row = 0; row < weights_.rows(); ++row) {
-      out += std::format("{}\n", JoinFormatted(weights_[row]));
-    }
-    return out;
+    return SaveLinearClassWeightsState(class_count_, biases_, weights_);
   }
 
   std::expected<void, std::string> LoadState(std::string_view state) {
-    StateReader reader(state);
-    return reader.ReadLine("invalid softmax class count")
-        .and_then([](std::string_view line) {
-          return ParseNumber<std::size_t>(line, "softmax class count");
-        })
-        .and_then([this, &reader](std::size_t class_count) {
-          class_count_ = class_count;
-          return reader.ReadLine("invalid softmax biases");
-        })
-        .and_then(
-            [this](std::string_view line) -> std::expected<void, std::string> {
-              return ParseDoubles(line).and_then(
-                  [this](Vector biases) -> std::expected<void, std::string> {
-                    if (biases.size() != class_count_) {
-                      return std::unexpected<std::string>(
-                          "invalid softmax biases");
-                    }
-                    biases_ = std::move(biases);
-                    return std::expected<void, std::string>{};
-                  });
-            })
-        .and_then([this, &reader]() -> std::expected<void, std::string> {
-          return ReadRemainingDoubleRows(reader, "invalid softmax weight row")
-              .and_then([this](std::vector<Vector> rows)
-                            -> std::expected<void, std::string> {
-                for (const Vector &row : rows) {
-                  if (row.size() != class_count_) {
-                    return std::unexpected<std::string>(
-                        "invalid softmax weight row");
-                  }
-                }
-                return MatrixFromRows(rows).and_then(
-                    [this](DenseMatrix matrix) {
-                      weights_ = std::move(matrix);
-                      return std::expected<void, std::string>{};
-                    });
-              });
-        });
+    return LoadLinearClassWeightsState(state, "softmax", class_count_, biases_,
+                                       weights_);
   }
 
 private:
@@ -509,21 +397,7 @@ public:
 
   std::expected<DenseMatrix, std::string>
   PredictProba(const DenseMatrix &features) const {
-    DenseMatrix out(features.rows(), class_count_, 0.0);
-    for (std::size_t row = 0; row < features.rows(); ++row) {
-      Vector logits(class_count_, 0.0);
-      for (std::size_t cls = 0; cls < class_count_; ++cls) {
-        logits[cls] = biases_[cls];
-        for (std::size_t col = 0; col < features.cols(); ++col) {
-          logits[cls] += weights_[col][cls] * features[row][col];
-        }
-      }
-      const Vector probabilities = Softmax(logits);
-      for (std::size_t cls = 0; cls < class_count_; ++cls) {
-        out[row][cls] = probabilities[cls];
-      }
-    }
-    return out;
+    return SoftmaxRows(PredictLinearScores(features, weights_, biases_));
   }
 
   std::vector<int> classes() const { return MakeClassLabels(class_count_); }
@@ -531,55 +405,12 @@ public:
   EstimatorSpec spec() const { return spec_; }
 
   std::expected<std::string, std::string> SaveState() const {
-    std::string out =
-        std::format("{}\n{}\n", class_count_, JoinFormatted(biases_));
-    for (std::size_t row = 0; row < weights_.rows(); ++row) {
-      out += std::format("{}\n", JoinFormatted(weights_[row]));
-    }
-    return out;
+    return SaveLinearClassWeightsState(class_count_, biases_, weights_);
   }
 
   std::expected<void, std::string> LoadState(std::string_view state) {
-    StateReader reader(state);
-    return reader.ReadLine("invalid sgd classification class count")
-        .and_then([](std::string_view line) {
-          return ParseNumber<std::size_t>(line,
-                                          "sgd classification class count");
-        })
-        .and_then([this, &reader](std::size_t class_count) {
-          class_count_ = class_count;
-          return reader.ReadLine("invalid sgd classification biases");
-        })
-        .and_then(
-            [this](std::string_view line) -> std::expected<void, std::string> {
-              return ParseDoubles(line).and_then(
-                  [this](Vector biases) -> std::expected<void, std::string> {
-                    if (biases.size() != class_count_) {
-                      return std::unexpected<std::string>(
-                          "invalid sgd classification biases");
-                    }
-                    biases_ = std::move(biases);
-                    return std::expected<void, std::string>{};
-                  });
-            })
-        .and_then([this, &reader]() -> std::expected<void, std::string> {
-          return ReadRemainingDoubleRows(
-                     reader, "invalid sgd classification weight row")
-              .and_then([this](std::vector<Vector> rows)
-                            -> std::expected<void, std::string> {
-                for (const Vector &row : rows) {
-                  if (row.size() != class_count_) {
-                    return std::unexpected<std::string>(
-                        "invalid sgd classification weight row");
-                  }
-                }
-                return MatrixFromRows(rows).and_then(
-                    [this](DenseMatrix matrix) {
-                      weights_ = std::move(matrix);
-                      return std::expected<void, std::string>{};
-                    });
-              });
-        });
+    return LoadLinearClassWeightsState(state, "sgd classification",
+                                       class_count_, biases_, weights_);
   }
 
 private:
@@ -708,10 +539,10 @@ public:
                                        "invalid gaussian nb variances")
                     .and_then([means_rows = std::move(means_rows)](
                                   std::vector<Vector> variance_rows) mutable {
-                      return MatrixFromRows(means_rows)
+                      return DenseMatrix::FromRows(means_rows)
                           .and_then([variance_rows = std::move(variance_rows)](
                                         DenseMatrix means) mutable {
-                            return MatrixFromRows(variance_rows)
+                            return DenseMatrix::FromRows(variance_rows)
                                 .transform([means = std::move(means)](
                                                DenseMatrix variances) {
                                   return std::pair{std::move(means),
@@ -793,16 +624,7 @@ public:
 
   std::expected<DenseMatrix, std::string>
   PredictProba(const DenseMatrix &features) const {
-    DenseMatrix scores(features.rows(), class_count_, 0.0);
-    for (std::size_t row = 0; row < features.rows(); ++row) {
-      for (std::size_t cls = 0; cls < class_count_; ++cls) {
-        scores[row][cls] = biases_[cls];
-        for (std::size_t col = 0; col < features.cols(); ++col) {
-          scores[row][cls] += weights_[col][cls] * features[row][col];
-        }
-      }
-    }
-    return SoftmaxRows(scores);
+    return SoftmaxRows(PredictLinearScores(features, weights_, biases_));
   }
 
   std::vector<int> classes() const { return MakeClassLabels(class_count_); }
@@ -810,54 +632,12 @@ public:
   EstimatorSpec spec() const { return spec_; }
 
   std::expected<std::string, std::string> SaveState() const {
-    std::string out =
-        std::format("{}\n{}\n", class_count_, JoinFormatted(biases_));
-    for (std::size_t row = 0; row < weights_.rows(); ++row) {
-      out += std::format("{}\n", JoinFormatted(weights_[row]));
-    }
-    return out;
+    return SaveLinearClassWeightsState(class_count_, biases_, weights_);
   }
 
   std::expected<void, std::string> LoadState(std::string_view state) {
-    StateReader reader(state);
-    return reader.ReadLine("invalid linear svm class count")
-        .and_then([](std::string_view line) {
-          return ParseNumber<std::size_t>(line, "linear svm class count");
-        })
-        .and_then([this, &reader](std::size_t class_count) {
-          class_count_ = class_count;
-          return reader.ReadLine("invalid linear svm biases");
-        })
-        .and_then(
-            [this](std::string_view line) -> std::expected<void, std::string> {
-              return ParseDoubles(line).and_then(
-                  [this](Vector biases) -> std::expected<void, std::string> {
-                    if (biases.size() != class_count_) {
-                      return std::unexpected<std::string>(
-                          "invalid linear svm biases");
-                    }
-                    biases_ = std::move(biases);
-                    return std::expected<void, std::string>{};
-                  });
-            })
-        .and_then([this, &reader]() -> std::expected<void, std::string> {
-          return ReadRemainingDoubleRows(reader,
-                                         "invalid linear svm weight row")
-              .and_then([this](std::vector<Vector> rows)
-                            -> std::expected<void, std::string> {
-                for (const Vector &row : rows) {
-                  if (row.size() != class_count_) {
-                    return std::unexpected<std::string>(
-                        "invalid linear svm weight row");
-                  }
-                }
-                return MatrixFromRows(rows).and_then(
-                    [this](DenseMatrix matrix) {
-                      weights_ = std::move(matrix);
-                      return std::expected<void, std::string>{};
-                    });
-              });
-        });
+    return LoadLinearClassWeightsState(state, "linear svm", class_count_,
+                                       biases_, weights_);
   }
 
 private:
@@ -947,11 +727,7 @@ public:
       }
       out += std::format("{}\n", JoinFormatted(alpha_row));
     }
-    out += std::format("{} {}\n", features_.rows(), features_.cols());
-    for (std::size_t row = 0; row < features_.rows(); ++row) {
-      out += std::format("{}\n", JoinFormatted(features_[row]));
-    }
-    out += std::format("{}\n", JoinFormatted(labels_));
+    out += SerializeStoredMatrixWithValues(features_, labels_);
     return out;
   }
 
@@ -986,24 +762,16 @@ public:
               });
         })
         .and_then([this, &reader]() -> std::expected<void, std::string> {
-          std::vector<Vector> alpha_rows;
-          alpha_rows.reserve(class_count_);
-          for (std::size_t cls = 0; cls < class_count_; ++cls) {
-            auto line = reader.ReadLine("invalid rbf svm alpha row");
-            if (!line) {
-              return std::unexpected(line.error());
-            }
-            auto parsed = ParseDoubles(*line);
-            if (!parsed) {
-              return std::unexpected(parsed.error());
-            }
-            alpha_rows.push_back(std::move(*parsed));
+          auto alpha_rows = ReadDoubleLines(reader, class_count_,
+                                            "invalid rbf svm alpha row");
+          if (!alpha_rows) {
+            return std::unexpected(alpha_rows.error());
           }
-          if (alpha_rows.empty()) {
+          if (alpha_rows->empty()) {
             return std::unexpected<std::string>("invalid rbf svm alpha rows");
           }
-          const std::size_t train_count = alpha_rows.front().size();
-          for (const Vector &row : alpha_rows) {
+          const std::size_t train_count = alpha_rows->front().size();
+          for (const Vector &row : *alpha_rows) {
             if (row.size() != train_count) {
               return std::unexpected<std::string>("invalid rbf svm alpha row");
             }
@@ -1011,7 +779,7 @@ public:
           alphas_ = DenseMatrix(train_count, class_count_, 0.0);
           for (std::size_t cls = 0; cls < class_count_; ++cls) {
             for (std::size_t train = 0; train < train_count; ++train) {
-              alphas_[train][cls] = alpha_rows[cls][train];
+              alphas_[train][cls] = (*alpha_rows)[cls][train];
             }
           }
           return LoadStoredFeatureMatrix(

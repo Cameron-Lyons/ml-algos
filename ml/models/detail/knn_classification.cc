@@ -25,11 +25,12 @@ public:
 
   std::expected<DenseMatrix, std::string>
   PredictProba(const DenseMatrix &features) const {
-    return PredictKnnProba(features, features_, labels_, class_count_, spec_.k,
-                           [](auto query, auto train) {
-                             return ml::core::SquaredEuclideanDistance(query,
-                                                                       train);
-                           });
+    return PredictKnnClassificationProba(
+        features, features_, labels_, class_count_, spec_.k,
+        [](auto query, auto train) {
+          return ml::core::SquaredEuclideanDistance(query, train);
+        },
+        false);
   }
 
   std::vector<int> classes() const { return MakeClassLabels(class_count_); }
@@ -37,7 +38,8 @@ public:
   EstimatorSpec spec() const { return spec_; }
 
   std::expected<std::string, std::string> SaveState() const {
-    return SerializeStoredClassificationState(class_count_, features_, labels_);
+    return std::format("{}\n", class_count_) +
+           SerializeStoredMatrixWithValues(features_, labels_);
   }
 
   std::expected<void, std::string> LoadState(std::string_view state) {
@@ -86,15 +88,12 @@ public:
 
   std::expected<DenseMatrix, std::string>
   PredictProba(const DenseMatrix &features) const {
-    return PredictKernelKnnProba(
+    return PredictKnnClassificationProba(
         features, features_, labels_, class_count_, spec_.k,
         [this](auto query, auto train) {
           return ml::core::RbfKernel(query, train, gamma_);
         },
-        [](const std::pair<double, int> &lhs,
-           const std::pair<double, int> &rhs) {
-          return lhs.first > rhs.first;
-        });
+        true);
   }
 
   std::vector<int> classes() const { return MakeClassLabels(class_count_); }
@@ -102,8 +101,8 @@ public:
   EstimatorSpec spec() const { return spec_; }
 
   std::expected<std::string, std::string> SaveState() const {
-    return SerializeStoredKernelClassificationState(class_count_, gamma_,
-                                                    features_, labels_);
+    return std::format("{}\n{}\n", class_count_, gamma_) +
+           SerializeStoredMatrixWithValues(features_, labels_);
   }
 
   std::expected<void, std::string> LoadState(std::string_view state) {

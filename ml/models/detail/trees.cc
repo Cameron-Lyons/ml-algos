@@ -291,8 +291,8 @@ public:
   }
 
   std::string SaveState() const {
-    std::string out =
-        FormatClassificationTreeHeader(class_count_, feature_indices_);
+    std::string out = std::format("{}\n{}", class_count_,
+                                  FormatFeatureIndices(feature_indices_));
     WriteNode(root_.get(), out);
     return out;
   }
@@ -573,8 +573,8 @@ public:
                   .and_then([&](BootstrapSample<double> sample)
                                 -> std::expected<void, std::string> {
                     std::vector<std::size_t> feature_indices =
-                        SampleRandomForestFeatureIndices(features.cols(), spec_,
-                                                         rng);
+                        SampleFeatureIndices(features.cols(),
+                                             spec_.feature_fraction, rng);
                     trees_.emplace_back(spec_.max_depth,
                                         spec_.min_samples_split,
                                         feature_indices);
@@ -608,12 +608,7 @@ public:
   EstimatorSpec spec() const { return spec_; }
 
   std::expected<std::string, std::string> SaveState() const {
-    std::string out = std::format("{}\n", trees_.size());
-    for (const auto &tree : trees_) {
-      const std::string state = tree.SaveState();
-      out += std::format("{}\n{}", state.size(), state);
-    }
-    return out;
+    return SerializeTreeEnsemble(trees_);
   }
 
   std::expected<void, std::string> LoadState(std::string_view state) {
@@ -659,8 +654,8 @@ public:
                   .and_then([&](BootstrapSample<int> sample)
                                 -> std::expected<void, std::string> {
                     std::vector<std::size_t> feature_indices =
-                        SampleRandomForestFeatureIndices(features.cols(), spec_,
-                                                         rng);
+                        SampleFeatureIndices(features.cols(),
+                                             spec_.feature_fraction, rng);
                     trees_.emplace_back(
                         spec_.max_depth, spec_.min_samples_split,
                         static_cast<int>(class_count_), feature_indices);
@@ -706,12 +701,7 @@ public:
   EstimatorSpec spec() const { return spec_; }
 
   std::expected<std::string, std::string> SaveState() const {
-    std::string out = std::format("{}\n{}\n", class_count_, trees_.size());
-    for (const auto &tree : trees_) {
-      const std::string state = tree.SaveState();
-      out += std::format("{}\n{}", state.size(), state);
-    }
-    return out;
+    return std::format("{}\n", class_count_) + SerializeTreeEnsemble(trees_);
   }
 
   std::expected<void, std::string> LoadState(std::string_view state) {
@@ -803,12 +793,7 @@ public:
   EstimatorSpec spec() const { return spec_; }
 
   std::expected<std::string, std::string> SaveState() const {
-    std::string out = std::format("{}\n{}\n", bias_, trees_.size());
-    for (const auto &tree : trees_) {
-      const std::string state = tree.SaveState();
-      out += std::format("{}\n{}", state.size(), state);
-    }
-    return out;
+    return std::format("{}\n", bias_) + SerializeTreeEnsemble(trees_);
   }
 
   std::expected<void, std::string> LoadState(std::string_view state) {
@@ -930,11 +915,7 @@ public:
     std::string out = std::format("{}\n{}\n{}\n", class_count_,
                                   JoinFormatted(biases_), stages_.size());
     for (const auto &stage : stages_) {
-      out += std::format("{}\n", stage.size());
-      for (const auto &tree : stage) {
-        const std::string state = tree.SaveState();
-        out += std::format("{}\n{}", state.size(), state);
-      }
+      out += SerializeTreeEnsemble(stage);
     }
     return out;
   }
@@ -1112,13 +1093,8 @@ public:
   EstimatorSpec spec() const { return spec_; }
 
   std::expected<std::string, std::string> SaveState() const {
-    std::string out = std::format("{}\n{}\n{}\n", class_count_,
-                                  JoinFormatted(alphas_), estimators_.size());
-    for (const auto &tree : estimators_) {
-      const std::string state = tree.SaveState();
-      out += std::format("{}\n{}", state.size(), state);
-    }
-    return out;
+    return std::format("{}\n{}\n", class_count_, JoinFormatted(alphas_)) +
+           SerializeTreeEnsemble(estimators_);
   }
 
   std::expected<void, std::string> LoadState(std::string_view state) {

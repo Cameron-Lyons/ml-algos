@@ -61,8 +61,19 @@ std::expected<LabelVector, std::string> ParseInts(std::string_view text) {
 }
 
 std::expected<DenseMatrix, std::string>
-MatrixFromRows(const std::vector<Vector> &rows) {
-  return DenseMatrix::FromRows(rows);
+ReadFeatureBlock(StateReader &reader, std::string_view shape_line_error,
+                 std::string_view shape_error, std::string_view row_line_error,
+                 std::string_view row_error) {
+  return reader.ReadLine(shape_line_error)
+      .and_then(
+          [&](std::string_view line) { return ParseShape(line, shape_error); })
+      .and_then([&](std::pair<std::size_t, std::size_t> shape) {
+        return ReadDoubleRowBlock(reader, shape.first, shape.second,
+                                  row_line_error, row_error)
+            .and_then([](std::vector<Vector> rows) {
+              return DenseMatrix::FromRows(rows);
+            });
+      });
 }
 
 std::expected<std::vector<Vector>, std::string>
@@ -131,12 +142,32 @@ DenseMatrix AddBias(const DenseMatrix &features) {
   return out;
 }
 
+namespace {
+
 DenseMatrix ColumnMatrix(std::span<const double> values) {
   DenseMatrix out(values.size(), 1, 0.0);
   for (std::size_t index = 0; index < values.size(); ++index) {
     out[index][0] = values[index];
   }
   return out;
+}
+
+double ReLU(double value) { return value > 0.0 ? value : 0.0; }
+
+double ReLUDerivative(double pre_activation) {
+  return pre_activation > 0.0 ? 1.0 : 0.0;
+}
+
+LabelVector ArgMaxLabels(const DenseMatrix &probabilities) {
+  LabelVector labels(probabilities.rows(), 0);
+  for (std::size_t row = 0; row < probabilities.rows(); ++row) {
+    const auto probabilities_row = probabilities[row];
+    labels[row] = static_cast<int>(std::ranges::max_element(probabilities_row) -
+                                   probabilities_row.begin());
+  }
+  return labels;
+}
+
 }
 
 std::expected<Vector, std::string>
@@ -184,6 +215,116 @@ Vector PredictLinear(const Vector &coefficients, const DenseMatrix &features) {
   return predictions;
 }
 
+Vector PredictBiasWeights(const DenseMatrix &features, const Vector &weights,
+                          double bias) {
+  Vector predictions(features.rows(), bias);
+  for (std::size_t row = 0; row < features.rows(); ++row) {
+    for (std::size_t col = 0; col < features.cols(); ++col) {
+      predictions[row] += weights[col] * features[row][col];
+    }
+  }
+  return predictions;
+}
+
+DenseMatrix PredictLinearScores(const DenseMatrix &features,
+                                const DenseMatrix &weights,
+                                const Vector &biases) {
+  const std::size_t class_count = biases.size();
+  DenseMatrix scores(features.rows(), class_count, 0.0);
+  for (std::size_t row = 0; row < features.rows(); ++row) {
+    for (std::size_t cls = 0; cls < class_count; ++cls) {
+      scores[row][cls] = biases[cls];
+      for (std::size_t col = 0; col < features.cols(); ++col) {
+        scores[row][cls] += weights[col][cls] * features[row][col];
+      }
+    }
+  }
+  return scores;
+}
+
+std::string SaveBiasWeightsState(double bias, const Vector &weights) {
+  return std::format("{}\n{}", bias, JoinFormatted(weights));
+}
+
+std::expected<void, std::string> LoadBiasWeightsState(std::string_view state,
+                                                      std::string_view label,
+                                                      double &bias,
+                                                      Vector &weights) {
+  StateReader reader(state);
+  return reader.ReadLine(std::format("invalid {} state", label))
+      .and_then([label](std::string_view line) {
+        return ParseNumber<double>(line, std::format("{} bias", label));
+      })
+      .and_then([&bias, &reader, label](double parsed_bias) {
+        bias = parsed_bias;
+        return reader.ReadLine(std::format("invalid {} weights", label));
+      })
+      .and_then([&weights](std::string_view line) {
+        return ParseDoubles(line).and_then([&weights](Vector parsed) {
+          weights = std::move(parsed);
+          return std::expected<void, std::string>{};
+        });
+      });
+}
+
+std::string SaveLinearClassWeightsState(std::size_t class_count,
+                                        const Vector &biases,
+                                        const DenseMatrix &weights) {
+  std::string out = std::format("{}\n{}\n", class_count, JoinFormatted(biases));
+  for (std::size_t row = 0; row < weights.rows(); ++row) {
+    out += std::format("{}\n", JoinFormatted(weights[row]));
+  }
+  return out;
+}
+
+std::expected<void, std::string>
+LoadLinearClassWeightsState(std::string_view state, std::string_view label,
+                            std::size_t &class_count, Vector &biases,
+                            DenseMatrix &weights) {
+  StateReader reader(state);
+  return reader.ReadLine(std::format("invalid {} class count", label))
+      .and_then([label](std::string_view line) {
+        return ParseNumber<std::size_t>(line,
+                                        std::format("{} class count", label));
+      })
+      .and_then([&class_count, &reader, label](std::size_t parsed_classes) {
+        class_count = parsed_classes;
+        return reader.ReadLine(std::format("invalid {} biases", label));
+      })
+      .and_then([&class_count, &biases, label](
+                    std::string_view line) -> std::expected<void, std::string> {
+        return ParseDoubles(line).and_then(
+            [&class_count, &biases,
+             label](Vector parsed_biases) -> std::expected<void, std::string> {
+              if (parsed_biases.size() != class_count) {
+                return std::unexpected(std::format("invalid {} biases", label));
+              }
+              biases = std::move(parsed_biases);
+              return {};
+            });
+      })
+      .and_then([&class_count, &weights, &reader,
+                 label]() -> std::expected<void, std::string> {
+        const std::string row_error =
+            std::format("invalid {} weight row", label);
+        return ReadRemainingDoubleRows(reader, row_error)
+            .and_then(
+                [&class_count, &weights, row_error](std::vector<Vector> rows)
+                    -> std::expected<void, std::string> {
+                  for (const Vector &row : rows) {
+                    if (row.size() != class_count) {
+                      return std::unexpected(row_error);
+                    }
+                  }
+                  return DenseMatrix::FromRows(rows).and_then(
+                      [&weights](DenseMatrix matrix) {
+                        weights = std::move(matrix);
+                        return std::expected<void, std::string>{};
+                      });
+                });
+      });
+}
+
 double Sigmoid(double value) {
   if (value >= 0.0) {
     const double exp_term = std::exp(-value);
@@ -205,12 +346,6 @@ Vector Softmax(const Vector &logits) {
     probability /= sum;
   }
   return probabilities;
-}
-
-double ReLU(double value) { return value > 0.0 ? value : 0.0; }
-
-double ReLUDerivative(double pre_activation) {
-  return pre_activation > 0.0 ? 1.0 : 0.0;
 }
 
 std::vector<std::size_t> MlpLayerSizes(std::size_t input_dim,
@@ -387,7 +522,7 @@ LoadMlpLayers(StateReader &reader, std::string_view layer_count_error) {
           if (!weight_rows) {
             return std::unexpected(weight_rows.error());
           }
-          auto matrix = MatrixFromRows(*weight_rows);
+          auto matrix = DenseMatrix::FromRows(*weight_rows);
           if (!matrix) {
             return std::unexpected(matrix.error());
           }
@@ -396,16 +531,6 @@ LoadMlpLayers(StateReader &reader, std::string_view layer_count_error) {
         }
         return layers;
       });
-}
-
-LabelVector ArgMaxLabels(const DenseMatrix &probabilities) {
-  LabelVector labels(probabilities.rows(), 0);
-  for (std::size_t row = 0; row < probabilities.rows(); ++row) {
-    const auto probabilities_row = probabilities[row];
-    labels[row] = static_cast<int>(std::ranges::max_element(probabilities_row) -
-                                   probabilities_row.begin());
-  }
-  return labels;
 }
 
 std::expected<LabelVector, std::string>
@@ -419,13 +544,12 @@ std::vector<int> MakeClassLabels(std::size_t class_count) {
       std::views::iota(0, static_cast<int>(class_count)));
 }
 
-std::vector<std::size_t>
-SampleRandomForestFeatureIndices(std::size_t feature_count,
-                                 const RandomForestSpec &spec,
-                                 std::mt19937 &rng) {
+std::vector<std::size_t> SampleFeatureIndices(std::size_t feature_count,
+                                              double feature_fraction,
+                                              std::mt19937 &rng) {
   const std::size_t sampled_feature_count = std::max<std::size_t>(
       1, static_cast<std::size_t>(std::round(
-             spec.feature_fraction * static_cast<double>(feature_count))));
+             feature_fraction * static_cast<double>(feature_count))));
   auto feature_indices = IotaVector<std::size_t>(feature_count);
   std::ranges::shuffle(feature_indices, rng);
   feature_indices.resize(sampled_feature_count);
@@ -466,26 +590,6 @@ Vector ClassLogPriors(std::span<const int> labels, std::size_t class_count) {
     priors[cls] = std::log((counts[cls] / total) + kProbabilityFloor);
   }
   return priors;
-}
-
-LabelVector SelectLabels(std::span<const int> labels,
-                         std::span<const std::size_t> indices) {
-  LabelVector selected;
-  selected.reserve(indices.size());
-  for (std::size_t index : indices) {
-    selected.push_back(labels[index]);
-  }
-  return selected;
-}
-
-Vector SelectTargets(std::span<const double> targets,
-                     std::span<const std::size_t> indices) {
-  Vector selected;
-  selected.reserve(indices.size());
-  for (std::size_t index : indices) {
-    selected.push_back(targets[index]);
-  }
-  return selected;
 }
 
 std::expected<void, std::string>
@@ -551,35 +655,6 @@ std::string SerializeFeatureRows(const DenseMatrix &features) {
     out += std::format("{}\n", ml::core::JoinFormatted(features[row]));
   }
   return out;
-}
-
-std::string SerializeStoredRegressionState(const DenseMatrix &features,
-                                           const Vector &targets) {
-  return SerializeFeatureRows(features) +
-         std::format("{}\n", ml::core::JoinFormatted(targets));
-}
-
-std::string SerializeStoredKernelRegressionState(double gamma,
-                                                 const DenseMatrix &features,
-                                                 const Vector &targets) {
-  return std::format("{}\n", gamma) +
-         SerializeStoredRegressionState(features, targets);
-}
-
-std::string SerializeStoredClassificationState(std::size_t class_count,
-                                               const DenseMatrix &features,
-                                               const LabelVector &labels) {
-  return std::format("{}\n", class_count) + SerializeFeatureRows(features) +
-         std::format("{}\n", ml::core::JoinFormatted(labels));
-}
-
-std::string
-SerializeStoredKernelClassificationState(std::size_t class_count, double gamma,
-                                         const DenseMatrix &features,
-                                         const LabelVector &labels) {
-  return std::format("{}\n{}\n", class_count, gamma) +
-         SerializeFeatureRows(features) +
-         std::format("{}\n", ml::core::JoinFormatted(labels));
 }
 
 }
